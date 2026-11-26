@@ -17,8 +17,9 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, fields, is_dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, Callable, Union, get_args, get_origin, get_type_hints
 
 # --------------------------------------------------------------------------
 # Source-span parsing
@@ -339,34 +340,59 @@ def _fingerprint(root: type) -> str:
 # (De)serialisation helpers
 # --------------------------------------------------------------------------
 
-def _convert(annotation: Any, value: Any) -> Any:
-    if value is None:
-        return None
+def _raw(value: Any) -> Any:
+    """A field that needs no conversion (a str, an int, a bool)."""
+    return value
+
+
+def _converter(annotation: Any) -> Callable[[Any], Any]:
+    """Build the value converter for one field annotation, once per class.
+
+    The reflection version of this ran ``get_type_hints`` for *every object*
+    hydrated. A large design holds hundreds of thousands of objects, so
+    opening a warm cache spent half a minute re-evaluating the same
+    annotations. Resolve the annotation tree once (``_plan``) and keep a
+    closure per field instead.
+    """
     origin = get_origin(annotation)
     args = get_args(annotation)
 
     if origin is not None and (origin is Union or origin is types_union()):
-        for a in args:
-            if a is not type(None):
-                return _convert(a, value)
-        return None
+        inner = next((a for a in args if a is not type(None)), None)
+        if inner is None:
+            return _raw
+        convert = _converter(inner)
+        if convert is _raw:
+            return _raw
+        return lambda value: None if value is None else convert(value)
 
     if is_dataclass(annotation):
-        return _hydrate(annotation, value)
+        return lambda value: None if value is None else _hydrate(annotation, value)
 
     if origin is tuple:
-        inner = args[0] if args else None
-        if inner is None:
-            return tuple(value)
-        return tuple(_convert(inner, v) for v in value)
+        if not args:
+            return lambda value: None if value is None else tuple(value)
+        convert = _converter(args[0])
+        return lambda value: (
+            None if value is None else tuple(convert(item) for item in value)
+        )
 
     if origin is list:
-        inner = args[0] if args else None
-        if inner is None:
-            return list(value)
-        return [_convert(inner, v) for v in value]
+        if not args:
+            return lambda value: None if value is None else list(value)
+        convert = _converter(args[0])
+        return lambda value: (
+            None if value is None else [convert(item) for item in value]
+        )
 
-    return value
+    return _raw
+
+
+@lru_cache(maxsize=None)
+def _plan(cls: type) -> tuple[tuple[str, Callable[[Any], Any]], ...]:
+    """``(field name, converter)`` pairs of one dataclass, resolved once."""
+    hints = get_type_hints(cls)
+    return tuple((f.name, _converter(hints[f.name])) for f in fields(cls))
 
 
 def types_union() -> type:
@@ -378,11 +404,12 @@ def types_union() -> type:
 
 
 def _hydrate(cls: type, data: dict[str, Any]) -> Any:
-    hints = get_type_hints(cls)
-    kwargs: dict[str, Any] = {}
-    for f in fields(cls):
-        kwargs[f.name] = _convert(hints[f.name], data.get(f.name))
-    return cls(**kwargs)
+    return cls(
+        **{
+            name: data.get(name) if convert is _raw else convert(data.get(name))
+            for name, convert in _plan(cls)
+        }
+    )
 
 
 # --------------------------------------------------------------------------

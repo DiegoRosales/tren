@@ -179,16 +179,39 @@ def _score_folded(query: str, text: str) -> int | None:
     char_pos: dict[str, list[int]] = {}
     for i, ch in enumerate(query, 1):
         char_pos.setdefault(ch, []).append(i)
+    # Visit only the text positions that hold a query character, in text
+    # order. The DP needs them in order; `str.find` walks the text in C, and
+    # the merge of the per-character position lists is a handful of items
+    # per path. Scanning every position of every path in Python was the
+    # larger half of a finder keystroke on a 1910-scope design.
+    hits: list[tuple[int, str]] = []
+    for ch in char_pos:
+        pos = text.find(ch)
+        while pos >= 0:
+            hits.append((pos, ch))
+            pos = text.find(ch, pos + 1)
+    if not hits:
+        return None
+    hits.sort()
     best = [_NEG] * (n + 1)
     ended = [_NEG] * (n + 1)
     ended_at = [_NEG] * (n + 1)
     best[0] = ended[0] = 0
     ended_at[0] = -1  # the j == 0 only run bonus (see `_score_folded` notes)
-    for j, ch in enumerate(text):
-        positions = char_pos.get(ch)
-        if positions is None:
-            continue
+    for j, ch in hits:
+        positions = char_pos[ch]
         prev_j = j - 1
+        # The boundary bonus depends on the text position only, not on the
+        # query index, so it is one check per hit instead of one per
+        # (hit, index) pair. Inlined `_boundary` to keep it out of the
+        # inner loop.
+        if j and (
+            not text[j - 1].isalnum()
+            or (text[j - 1].islower() and text[j].isupper())
+        ):
+            bonus = 4
+        else:
+            bonus = 3
         for i in reversed(positions):
             if ended_at[i - 1] == prev_j:
                 base = ended[i - 1] + 2
@@ -196,7 +219,7 @@ def _score_folded(query: str, text: str) -> int | None:
                 base = best[i - 1]
             else:
                 continue
-            val = base + 3 + (1 if _boundary(text, j) else 0)
+            val = base + bonus
             if val > best[i]:
                 best[i] = val
             ended[i] = val

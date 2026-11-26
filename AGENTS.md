@@ -232,6 +232,16 @@ to commit messages.
   binding `priority=True` wins over a focused widget; `export_screenshot()`
   returns **SVG**; rich style modifiers go first (`"bold #a6c9ff"` not
   `"#a6c9ff,bold"`).
+- textual 8.2 `Static.update(content)` defaults to `layout=True`, which
+  re-lays the whole screen. Every TREN pane fills its column (`1fr`), so new
+  text never changes a size: pass `layout=False`. The layout pass cost ~20 ms
+  per key press on a 160x48 terminal.
+- textual 8.2 `Static` renders the content it was given and clips it to the
+  widget. A taller pane shows blank rows; it does not re-flow the text. A
+  pane that builds only the rows it can show therefore keeps the row count
+  of the height at render time. Re-render on a size change: the trace split
+  opening or closing, or a terminal resize. `SourcePane.on_resize` calls
+  `_render_panes` for this.
 - textual 8.2 `Tree` caches rendered line **strips** in `_line_cache`, keyed
   on `(line, hover, width, _updates, pseudo-classes, node updates)` - the
   widget background is *not* in the key. Restyling a Tree
@@ -352,6 +362,13 @@ to commit messages.
 - sv-lang hard-errors on multiple continuous assignments to one net - keep
   fixture RTL SV-legal (else verilator warns and yosys is silent; slang is
   the strict one - trust it).
+- `ir._hydrate` must resolve each dataclass's annotations **once**, not once
+  per object. The reflective version called `get_type_hints` for every one of
+  the 693k objects in a 1910-scope IR, so opening that warm cache took 30 s.
+  `ir._plan` caches the per-class `(field, converter)` list; the same read
+  (file read, `json.loads`, hydration) now takes 2 s, of which hydration is
+  1.4 s. The TUI also builds the finder's index on the first `/`, not at
+  mount (~170 ms on that design).
 
 ## 6. Git & commits
 

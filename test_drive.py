@@ -83,6 +83,13 @@ async def drive_fixture() -> None:
         assert "module top" in source_text, "source pane did not focus top"
         assert status_path(app) == "top", f"status: {status_path(app)!r}"
         assert node.is_expanded, "top must start expanded"
+        # the pane builds the visible rows only; the rest of the file is
+        # clipped by the widget, so rendering it was pure cost
+        height = app._source_widget.size.height
+        assert len(source_text.splitlines()) <= height + 2, (
+            f"source pane rendered {len(source_text.splitlines())} lines "
+            f"for a {height}-row pane"
+        )
 
         # line numbers are on by default and count the snippet from 1; the
         # column is sized for the whole snippet, not the visible window
@@ -117,10 +124,17 @@ async def drive_fixture() -> None:
         assert "u_core" in app._current_node.label.plain, f"cursor: {app._current_node}"
         assert status_path(app) == "top.u_core", f"status: {status_path(app)!r}"
 
-        # center must now show core's *instantiation* focused
+        # center must now show core's *instantiation* focused. The target
+        # changed, so the pane re-centred: the line must sit inside the
+        # rendered window, not merely somewhere in a full-file render.
         source_text = str(source.content)
         assert "core #(32) u_core(" in source_text, f"source did not focus core: {source_text[:80]!r}"
         assert ".alu_result(out)" in source_text, "core instantiation incomplete"
+        height = app._source_widget.size.height
+        assert app.src_offset < 77 <= app.src_offset + height, (
+            f"source window {app.src_offset}..{app.src_offset + height} "
+            "does not hold the focused line 77"
+        )
 
         # right pane must show core's I/O
         ports_text = str(ports.content)
@@ -213,7 +227,18 @@ async def drive_fixture() -> None:
         # the leaf reads 'port <dir> <type> <name>'
         assert app._current_node.label.plain == "port in    logic [31:0] a", \
             f"port leaf label: {app._current_node.label.plain!r}"
-        assert "core #(32) u_core(" in str(source.content), "pane unlinked from selection"
+        # the pane's focus follows the leaf. The earlier source-paging test
+        # left the window scrolled away from line 77, and this move keeps the
+        # same focus target (span + scope), so the window stays where the
+        # user put it. The header and the highlight band come from the
+        # effective focus, which must be the leaf's span.
+        assert app._focus == ("tests/rtl/demo.sv", 77, 77), (
+            f"pane focus not linked to the selection: {app._focus}"
+        )
+        source_text = str(source.content)
+        assert "tests/rtl/demo.sv  lines 77-77" in source_text, (
+            f"pane header does not name the selection's span: {source_text[:160]!r}"
+        )
         assert status_path(app) == "top.u_core.a", f"port leaf status: {status_path(app)!r}"
 
         # yank recorded the selection and marked the status line
@@ -827,6 +852,15 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         # a split opened from a zoomed pane moves the zoom to the centre, or
         # the trace renders in a hidden column
         await pilot.press("escape")
+        await pilot.pause()
+        # the pane renders only the rows it can show, so closing the split
+        # must re-render for the restored height; otherwise the lower half
+        # stays blank until the next key
+        rendered = len(str(source.content).splitlines())
+        assert rendered >= source.size.height - 1, (
+            f"source pane rendered {rendered} lines for a "
+            f"{source.size.height}-row pane after the split closed"
+        )
         await pilot.press("1")  # the tree pane, so the zoom starts there
         await pilot.press("z")
         assert app.zoomed and app.active == "tree", (app.zoomed, app.active)

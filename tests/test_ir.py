@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -83,6 +84,52 @@ class RoundTripTests(unittest.TestCase):
             ),
         )
         self.assertEqual(Design.from_json(design.to_json()), design)
+
+    def test_hydration_resolves_each_class_once(self) -> None:
+        """Reading a blob must not re-evaluate annotations per object.
+
+        `get_type_hints` is the expensive half of hydration. Called once per
+        object it made a 115 MB cache blob take 30 s to open, because every
+        one of 693k dataclasses re-resolved the same annotations.
+        """
+        design = Design(
+            top="top",
+            scopes=(
+                ir.Scope(
+                    name="top",
+                    module="top",
+                    ports=(ir.Port(name="a", direction="in", width=8),),
+                    nets=(ir.Net(name="a", width=8, bits=(1, 2)),),
+                ),
+            ),
+            connectivity=tuple(
+                NetConnectivity(
+                    net=f"n{i}",
+                    bits=tuple(
+                        BitLink(position=j, drivers=(Endpoint("u", "p", j),))
+                        for j in range(4)
+                    ),
+                )
+                for i in range(8)
+            ),
+        )
+        text = design.to_json()
+        ir._plan.cache_clear()
+        real = ir.get_type_hints
+        calls: list[type] = []
+
+        def counting(cls: type) -> dict[str, Any]:
+            calls.append(cls)
+            return real(cls)
+
+        with mock.patch.object(ir, "get_type_hints", counting):
+            self.assertEqual(Design.from_json(text), design)
+        # one resolution per dataclass in the graph, not one per object: the
+        # call count must equal the number of distinct classes. The lower
+        # bound keeps the equality from passing vacuously when nothing is
+        # resolved.
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(len(calls), len(set(calls)))
 
 
 class LiteralIntTests(unittest.TestCase):

@@ -71,7 +71,7 @@ from .ir import (
 )
 from .keys import SCREEN_KEYS, TRACE_KEYS, KeyDoc
 from .manifest import Manifest
-from .search import SearchEntry, build_search_index, filter_and_rank
+from .search import SearchEntry, SearchIndex, build_search_index, filter_and_rank
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "demo-tree.json"
 
@@ -305,7 +305,19 @@ def search_row_label(entry: SearchEntry) -> str:
 
 
 class SourcePane(Static):
-    """Center: RTL source with the focused range highlighted."""
+    """Center: RTL source with the focused range highlighted.
+
+    The pane builds only the rows it can show, so its text is a snapshot of
+    the height at render time. A Static clips its content, it does not
+    re-flow it. Re-render when the size changes: the trace split halves this
+    pane and closing it restores the height with no other render trigger,
+    and a terminal resize grows it the same way.
+    """
+
+    def on_resize(self) -> None:
+        app = self.app
+        if isinstance(app, TrenApp):
+            app._render_panes()
 
 
 class PortsPane(Static):
@@ -693,7 +705,11 @@ Committed, a bottom pane lists the matched source lines (vim's
             if focus is not None
             else 0
         )
-        self.preview.update(self._app._render_source(focus, scope, offset=offset))
+        self.preview.update(
+            self._app._render_source(  # type: ignore[attr-defined]
+                focus, scope, offset=offset, rows=self.PREVIEW_ROWS
+            )
+        )
 
 
 class TrenApp(App[None]):
@@ -806,7 +822,17 @@ class TrenApp(App[None]):
         self._cheat: "CheatSheet | None" = None
         # the / global search when it is on screen
         self._search: "SearchScreen | None" = None
-        self._search_index = build_search_index(design)
+        # The finder's index is an O(scopes) walk of the IR; build it on the
+        # first `/` instead of on every open. On a 1910-scope design it costs
+        # ~170 ms, which a run that never searches should not pay.
+        self._search_index_cache: SearchIndex | None = None
+
+    @property
+    def _search_index(self) -> SearchIndex:
+        """The finder's rows, built on first use (see `_search_index_cache`)."""
+        if self._search_index_cache is None:
+            self._search_index_cache = build_search_index(self.design)
+        return self._search_index_cache
 
     def compose(self) -> ComposeResult:
         yield StatusBar("", id="status")
@@ -1237,6 +1263,7 @@ class TrenApp(App[None]):
         focus: tuple[str, int, int] | None,
         scope: Scope | None,
         offset: int | None = None,
+        rows: int | None = None,
     ) -> RichText:
         """Render the source view.
 
@@ -1244,15 +1271,23 @@ class TrenApp(App[None]):
         a per-entry offset so browsing results never disturbs the pane state.
         The trace split no longer caps the view here: the trace pane is its
         own widget below, and the layout divides the centre column.
+
+        Only `rows` lines are built, from the scroll offset on. The pane
+        clips to its height anyway, and a 15k-line vendor model rendered in
+        full cost ~40 ms on every key that moved the selection.
         """
         off = self.src_offset if offset is None else offset
+        if rows is None:
+            widget = getattr(self, "_source_widget", None)
+            height = widget.size.height if widget is not None else 0
+            rows = max(10, height or self._source_rows)
         src = RichText()
         if focus is not None:
             file, lo, hi = focus
             lines = self._file_lines(file)
             if lines:
                 src.append(f"· {file}  lines {lo}-{hi}\n", style="dim")
-                view = lines[off :]
+                view = lines[off : off + rows]
                 if off:
                     src.append("…… (↑ scroll to see earlier lines)\n", style="dim italic")
                 width = _gutter_width(len(lines)) if self.line_numbers else 0
@@ -1274,7 +1309,7 @@ class TrenApp(App[None]):
             # fixture fallback: inline rtl snippet with the rtl_focus band
             rtl = scope.rtl
             lo, hi = scope.rtl_focus
-            view = rtl[off :]
+            view = rtl[off : off + rows]
             if off:
                 src.append("…… (↑ scroll to see earlier lines)\n", style="dim italic")
             width = _gutter_width(len(rtl)) if self.line_numbers else 0
@@ -1388,9 +1423,15 @@ class TrenApp(App[None]):
         # the trace pane is a bordered panel below the source pane; the centre
         # column carries the split, so the source view needs no line limit here
         self._trace_widget.display = self._trace_open
-        self._source_widget.update(self._render_source(focus, source_scope))
+        # layout=False: every pane fills its column (`1fr`), so new text never
+        # changes a widget's size. Static.update defaults to a layout pass,
+        # which re-lays the whole screen on every key (~20 ms measured on a
+        # 160x48 terminal); a repaint is all this needs.
+        self._source_widget.update(
+            self._render_source(focus, source_scope), layout=False
+        )
         if self._trace_open:
-            self._trace_widget.update(self._render_trace_pane())
+            self._trace_widget.update(self._render_trace_pane(), layout=False)
             height = self._trace_widget.size.height
             if height:
                 self._trace_pane_rows = height
@@ -1422,9 +1463,9 @@ class TrenApp(App[None]):
             if scope.name in self._user_cut:
                 header.append("✂ USER CUT\n", style="bold red")
             ports = header + ports
-        self._ports_widget.update(ports)
+        self._ports_widget.update(ports, layout=False)
         self._clear_yank_on_move()
-        self._status_widget.update(self._selection_status())
+        self._status_widget.update(self._selection_status(), layout=False)
         self._render_pane_cue()
 
     def _panes(self) -> tuple[tuple[str, Widget], ...]:
