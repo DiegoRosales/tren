@@ -151,11 +151,27 @@ def run_tui(
     design: Design,
     root: Path,
     settings: Config | None = None,
+    *,
+    manifest: Manifest | None = None,
+    manifest_path: Path | None = None,
+    cache: Path | None = None,
 ) -> None:
-    """Open the explorer on an elaborated design (a seam for unit tests)."""
+    """Open the explorer on an elaborated design (a seam for unit tests).
+
+    ``manifest``, ``manifest_path`` and ``cache`` give the app the session
+    state it needs to add sources later. They stay optional for callers that
+    only have a design.
+    """
     from .tui import TrenApp
 
-    TrenApp(design, root=root, settings=settings).run()
+    TrenApp(
+        design,
+        root=root,
+        settings=settings,
+        manifest=manifest,
+        manifest_path=manifest_path,
+        cache=cache,
+    ).run()
 
 
 def _print_warnings(warnings: list[str]) -> None:
@@ -310,12 +326,24 @@ def _open(
         if args.out is not None:
             print(f"  manifest: {_manifest_out_path(args.out)}")
             log.note(f"manifest written: {_manifest_out_path(args.out)}")
+    manifest_path: Path | None = None
+    if args.target is not None and is_manifest_target(args.target):
+        manifest_path = Path(args.target)
+    elif args.out is not None:
+        manifest_path = _manifest_out_path(args.out)
     _print_warnings(warnings)
     for line in design_summary(design):
         print(line)
         log.note(line)
     log.note("opening the TUI")
-    run_tui(design, Path(args.root), settings)
+    run_tui(
+        design,
+        Path(args.root),
+        settings,
+        manifest=manifest,
+        manifest_path=manifest_path,
+        cache=cache,
+    )
     log.note("TUI closed")
     return 0
 

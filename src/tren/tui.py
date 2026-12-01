@@ -34,6 +34,7 @@ import argparse
 import os
 import shlex
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from rich.text import Text as RichText
@@ -72,6 +73,7 @@ from .ir import (
 from .keys import SCREEN_KEYS, TRACE_KEYS, KeyDoc
 from .manifest import Manifest
 from .search import SearchEntry, SearchIndex, build_search_index, filter_and_rank
+from .session import Project
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "demo-tree.json"
 
@@ -760,17 +762,45 @@ class TrenApp(App[None]):
         Binding("q", "quit", "quit", priority=True),
     ]
 
+    @property
+    def design(self) -> Design:
+        """The live design; the project state owns it when one exists."""
+        project = self.project
+        return project.design if project is not None else self._design
+
+    @design.setter
+    def design(self, design: Design) -> None:
+        self._design = design
+        project = getattr(self, "project", None)
+        if project is not None:
+            self.project = replace(project, design=design)
+
     def __init__(
         self,
         design: Design,
         root: Path | None = None,
         settings: Config | None = None,
+        *,
+        manifest: Manifest | None = None,
+        manifest_path: Path | None = None,
+        cache: Path | None = None,
     ) -> None:
         super().__init__()
         settings = Config() if settings is None else settings
+        self.project: Project | None = None
         self.design = design
         self.root = Path.cwd() if root is None else Path(root)
         self._settings = settings
+        if manifest is not None:
+            self.project = Project(
+                manifest=manifest,
+                design=design,
+                root=self.root,
+                cache=Path(settings.cache_dir) if cache is None else Path(cache),
+                manifest_path=(
+                    None if manifest_path is None else Path(manifest_path)
+                ),
+            )
         self._row_colors: dict[str, str] = {}
         self.yanked: list[str] = []
         self.yank_format: PathFormat = BY_NAME[settings.yank_format]

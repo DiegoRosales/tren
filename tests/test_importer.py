@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.importer import (  # noqa: E402
     IMPORT_SLANG_FLAGS,
+    add_sources,
     import_manifest,
     import_sources,
     main as importer_main,
@@ -169,6 +170,148 @@ class ImportSourcesTests(unittest.TestCase):
     def test_empty_list_raises(self) -> None:
         with self.assertRaisesRegex(ValueError, "at least one source"):
             import_sources([], root=".")
+
+
+class AddSourcesTests(unittest.TestCase):
+    def test_appends_in_order_and_keeps_every_other_field(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "rtl").mkdir()
+            (root / "lib").mkdir()
+            (root / "rtl" / "top.sv").write_text("")
+            (root / "rtl" / "new.sv").write_text("")
+            (root / "lib" / "extra.v").write_text("")
+            manifest = Manifest(
+                name="demo",
+                sources=("rtl/top.sv",),
+                incdirs=("rtl",),
+                defines=(("SYNTHESIS", "1"),),
+                params=(("WIDTH", "16"),),
+                top="dut",
+                blackboxes=("vendor.*",),
+                slang_flags=("--timescale=1ns/1ps",),
+                yosys_flags=("-DSYNTHESIS",),
+                frontend="slang",
+            )
+            warnings: list[str] = []
+            result = add_sources(
+                manifest,
+                ["rtl/new.sv", "lib/extra.v"],
+                root=root,
+                warnings_out=warnings,
+            )
+            self.assertEqual(
+                result.sources,
+                ("rtl/top.sv", "rtl/new.sv", "lib/extra.v"),
+            )
+            self.assertEqual(result.incdirs, ("lib", "rtl"))
+            self.assertEqual(result.name, "demo")
+            self.assertEqual(result.defines, (("SYNTHESIS", "1"),))
+            self.assertEqual(result.params, (("WIDTH", "16"),))
+            self.assertEqual(result.top, "dut")
+            self.assertEqual(result.blackboxes, ("vendor.*",))
+            self.assertEqual(result.slang_flags, ("--timescale=1ns/1ps",))
+            self.assertEqual(result.yosys_flags, ("-DSYNTHESIS",))
+            self.assertEqual(result.frontend, "slang")
+            self.assertEqual(warnings, [])
+
+    def test_accepts_one_path_as_a_string_or_a_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            for source in ("a.sv", root / "a.sv"):
+                with self.subTest(source=type(source).__name__):
+                    result = add_sources(Manifest(), source, root=root)
+                    self.assertEqual(result.sources, ("a.sv",))
+
+    def test_existing_source_is_a_no_op_with_a_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            manifest = Manifest(sources=("a.sv",))
+            warnings: list[str] = []
+            result = add_sources(
+                manifest, [str(root / "a.sv")], root=root,
+                warnings_out=warnings,
+            )
+            self.assertIs(result, manifest)
+            self.assertTrue(
+                any("source already in the manifest" in w for w in warnings),
+                warnings,
+            )
+
+    def test_missing_file_warns_and_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(sources=("a.sv",))
+            warnings: list[str] = []
+            result = add_sources(
+                manifest, ["missing.sv"], root=root,
+                warnings_out=warnings,
+            )
+            self.assertIs(result, manifest)
+            self.assertTrue(
+                any("skipping missing source file" in w for w in warnings),
+                warnings,
+            )
+
+    def test_unsupported_suffix_warns_and_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "notes.txt").write_text("")
+            manifest = Manifest(sources=("a.sv",))
+            warnings: list[str] = []
+            result = add_sources(
+                manifest, ["notes.txt"], root=root,
+                warnings_out=warnings,
+            )
+            self.assertIs(result, manifest)
+            self.assertTrue(
+                any("skipping unsupported source file" in w for w in warnings),
+                warnings,
+            )
+
+    def test_directory_is_reported_as_not_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "folder.sv").mkdir()
+            manifest = Manifest(sources=("a.sv",))
+            warnings: list[str] = []
+            result = add_sources(
+                manifest, ["folder.sv"], root=root,
+                warnings_out=warnings,
+            )
+            self.assertIs(result, manifest)
+            self.assertTrue(
+                any("skipping source that is not a file" in w for w in warnings),
+                warnings,
+            )
+
+    def test_relative_paths_resolve_from_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "rtl").mkdir()
+            (root / "rtl" / "a.sv").write_text("")
+            result = add_sources(
+                Manifest(sources=("rtl/top.sv",)),
+                ["rtl/a.sv"],
+                root=root,
+            )
+            self.assertEqual(result.sources, ("rtl/top.sv", "rtl/a.sv"))
+
+    def test_path_outside_root_keeps_a_relative_form(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as other:
+            root = Path(td)
+            outside = Path(other) / "outside.sv"
+            outside.write_text("")
+            result = add_sources(
+                Manifest(sources=("a.sv",)),
+                [str(outside)],
+                root=root,
+            )
+            stored = result.sources[-1]
+            self.assertTrue(stored.startswith(".."), stored)
+            self.assertEqual((root / stored).resolve(), outside.resolve())
 
 
 class ImportCliFileListTests(unittest.TestCase):

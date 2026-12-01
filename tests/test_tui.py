@@ -31,6 +31,7 @@ from tren.ir import (
     Port,
     Scope,
 )
+from tren.manifest import Manifest  # noqa: E402
 from tren.tui import (
     TrenApp,
     TraceNode,
@@ -45,6 +46,57 @@ from tren.tui import (
     net_leaf_label,
     port_leaf_label,
 )
+
+
+class ProjectStateTests(unittest.TestCase):
+    def test_project_is_none_without_a_manifest(self) -> None:
+        app = TrenApp(Design(top="top"), settings=Config())
+        self.assertIsNone(app.project)
+
+    def test_project_carries_the_manifest_and_paths(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        app = TrenApp(
+            design,
+            root=Path("/project"),
+            settings=Config(),
+            manifest=manifest,
+            manifest_path=Path("/project/manifest.json"),
+            cache=Path("/project/.cache"),
+        )
+        self.assertIsNotNone(app.project)
+        assert app.project is not None
+        self.assertIs(app.project.design, design)
+        self.assertIs(app.project.manifest, manifest)
+        self.assertEqual(app.project.root, Path("/project"))
+        self.assertEqual(app.project.manifest_path, Path("/project/manifest.json"))
+        self.assertEqual(app.project.cache, Path("/project/.cache"))
+
+    def test_cache_defaults_from_the_config(self) -> None:
+        app = TrenApp(
+            Design(top="top"),
+            settings=Config(cache_dir="config-cache"),
+            manifest=Manifest(),
+        )
+        assert app.project is not None
+        self.assertEqual(app.project.cache, Path("config-cache"))
+        self.assertIsNone(app.project.manifest_path)
+
+    def test_setting_design_updates_the_project(self) -> None:
+        first = Design(top="first")
+        second = Design(top="second")
+        app = TrenApp(first, settings=Config(), manifest=Manifest())
+        app.design = second
+        self.assertIs(app.design, second)
+        assert app.project is not None
+        self.assertIs(app.project.design, second)
+
+    def test_setting_design_without_a_project(self) -> None:
+        app = TrenApp(Design(top="first"), settings=Config())
+        second = Design(top="second")
+        app.design = second
+        self.assertIs(app.design, second)
+        self.assertIsNone(app.project)
 
 
 class ParseSrcYosysSpanTests(unittest.TestCase):

@@ -38,6 +38,8 @@ import argparse
 import os
 import re
 import sys
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from .manifest import Manifest
@@ -326,6 +328,63 @@ def import_sources(
         params=merge_pairs((), params, warnings_out=warnings),
         top=top or "top",
         slang_flags=IMPORT_SLANG_FLAGS,
+    )
+
+
+def add_sources(
+    manifest: Manifest,
+    sources: str | Path | Iterable[str | Path],
+    *,
+    root: str | Path | None = None,
+    warnings_out: list[str] | None = None,
+) -> Manifest:
+    """Return a new manifest with source files appended.
+
+    ``sources`` is one path or an iterable of paths. The paths resolve from
+    ``root`` (default: the current directory). Only ``.sv`` and ``.v`` files
+    are accepted. A missing file, a path that is not a file, an unsupported
+    suffix or a source already in the manifest adds a warning and changes
+    nothing. Source directories join ``incdirs``, so an added file's
+    ``include`` resolves.
+    """
+    if isinstance(sources, (str, Path)):
+        sources = [sources]
+    root = Path.cwd() if root is None else Path(root)
+    warnings = [] if warnings_out is None else warnings_out
+    known = {(root / source).resolve() for source in manifest.sources}
+    added: list[Path] = []
+    for source in sources:
+        path = Path(source).expanduser()
+        if not path.is_absolute():
+            path = root / path
+        path = path.resolve()
+        if not path.exists():
+            warnings.append(f"skipping missing source file: {source}")
+            continue
+        if not path.is_file():
+            warnings.append(f"skipping source that is not a file: {source}")
+            continue
+        if path.suffix not in _SOURCE_SUFFIXES:
+            warnings.append(f"skipping unsupported source file: {source}")
+            continue
+        if path in known:
+            warnings.append(f"source already in the manifest: {source}")
+            continue
+        known.add(path)
+        added.append(path)
+    if not added:
+        return manifest
+    stored = tuple(_store(str(path), None, root) for path in added)
+    incdirs = tuple(
+        sorted(
+            set(manifest.incdirs)
+            | set(_default_incdirs([str(path) for path in added], None, root))
+        )
+    )
+    return replace(
+        manifest,
+        sources=manifest.sources + stored,
+        incdirs=incdirs,
     )
 
 

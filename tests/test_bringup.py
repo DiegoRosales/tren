@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren import __main__ as cli  # noqa: E402
-from tren.bringup import is_manifest_target, load_target, main  # noqa: E402
+from tren.bringup import is_manifest_target, load_target, main, run_tui  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
 from tren.importer import import_manifest  # noqa: E402
@@ -379,6 +379,65 @@ class LaunchTests(unittest.TestCase):
         launch.assert_called_once()
         self.assertIs(launch.call_args.args[0], design)
         self.assertIs(launch.call_args.args[2], settings)
+
+    def test_main_passes_the_session_state_to_the_tui(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "design.json"
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+                io.StringIO()
+            ):
+                code = main(["a.sv", "--out", str(out), "--nolog"])
+            self.assertEqual(code, 0)
+            kwargs = launch.call_args.kwargs
+            self.assertIs(kwargs["manifest"], manifest)
+            self.assertEqual(kwargs["manifest_path"], out.resolve())
+            self.assertEqual(kwargs["cache"], Path(Config().cache_dir))
+
+    def test_main_passes_the_opened_manifest_path(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.json"
+            path.write_text("{}")
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+                io.StringIO()
+            ):
+                code = main([str(path), "--nolog"])
+            self.assertEqual(code, 0)
+            self.assertEqual(launch.call_args.kwargs["manifest_path"], path)
+
+    def test_run_tui_passes_the_session_state_to_the_app(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        settings = Config()
+        with mock.patch("tren.tui.TrenApp") as app:
+            run_tui(
+                design,
+                Path("/project"),
+                settings,
+                manifest=manifest,
+                manifest_path=Path("/project/manifest.json"),
+                cache=Path("/cache"),
+            )
+        app.assert_called_once_with(
+            design,
+            root=Path("/project"),
+            settings=settings,
+            manifest=manifest,
+            manifest_path=Path("/project/manifest.json"),
+            cache=Path("/cache"),
+        )
+        app.return_value.run.assert_called_once_with()
 
     def test_main_passes_the_file_list_to_load_target(self) -> None:
         design = Design(top="top")
