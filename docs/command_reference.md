@@ -218,7 +218,9 @@ current directory. The file holds one run:
 
 - the header: the time, the TREN command line and the working directory;
 - one entry per TREN step: the manifest, the cache hit or miss, the netlist
-  frontend, the inferred black boxes, and the design summary;
+  frontend, the inferred black boxes, every black box in the design with what
+  it is missing (a module declaration, a module body, or a body hidden by a
+  `(* blackbox *)` attribute), and the design summary;
 - one block per backend process: the shell-quoted command, the working
   directory, the exit code, and the full stdout and stderr.
 

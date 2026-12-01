@@ -466,6 +466,21 @@ def _type_width(node: dict) -> int | None:
     return None
 
 
+def _blackbox_attributes(ast: dict) -> set[str]:
+    """Module names with a ``(* blackbox *)`` attribute in the AST."""
+    names: set[str] = set()
+    for definition in ast.get("definitions") or []:
+        if not isinstance(definition, dict):
+            continue
+        for attribute in definition.get("attributes") or []:
+            if isinstance(attribute, dict) and attribute.get("name") == "blackbox":
+                name = definition.get("name")
+                if name:
+                    names.add(name)
+                break
+    return names
+
+
 def _body_module(instance: dict) -> str | None:
     body = instance.get("body")
     if isinstance(body, dict):
@@ -480,7 +495,8 @@ def _parse_ast_decls(
 
     module_decls[module] = {"params": {name: {value, default, isLocal, src}},
                             "ports": {name: {direction, width, type, range, src}},
-                            "nets": {name: {type, range, src}}}
+                            "nets": {name: {type, range, src}},
+                            "blackbox": bool}
     generate_info[instance][path] = {"kind": "array" | "block", "count": N,
                                      "src": ...}
 
@@ -499,6 +515,7 @@ def _parse_ast_decls(
     decls: dict[str, dict[str, Any]] = {}
     generates: dict[str, dict[str, Any]] = {}
     src_cache: dict[str, list[str]] = {}
+    blackbox_defs = _blackbox_attributes(ast)
 
     def lines_for(src: str | None) -> list[str]:
         if not src:
@@ -518,7 +535,13 @@ def _parse_ast_decls(
 
     def decl(module: str) -> dict[str, Any]:
         return decls.setdefault(
-            module, {"params": {}, "ports": {}, "nets": {}}
+            module,
+            {
+                "params": {},
+                "ports": {},
+                "nets": {},
+                "blackbox": module in blackbox_defs,
+            },
         )
 
     def visit_members(
@@ -906,15 +929,17 @@ def build_design(
         module_of[path] = base
         key = module_key(netlist["modules"], base, path, base_to_key)
         mod = netlist["modules"].get(key) or {}
+        decl = decls.get(base) or {}
         scopes[path] = Scope(
             name=path,
             module=base,
             blackbox=_is_blackbox(mod),
-            params=_params_for(node, decls.get(base)),
-            ports=_ports_for(mod, decls.get(base)),
-            nets=_nets_for(mod, decls.get(base)),
+            params=_params_for(node, decl),
+            ports=_ports_for(mod, decl),
+            nets=_nets_for(mod, decl),
             cells=_cells_for(mod, netlist["modules"]),
             src=((mod.get("attributes") or {}).get("src") or node.get("file")),
+            blackbox_attr=bool(decl.get("blackbox")),
         )
 
     # --- generate scopes: active blocks from the AST, per module instance ---
@@ -1102,6 +1127,7 @@ def elaborate(
         hit = cache.get(manifest)
         if hit is not None:
             log.note(f"cache hit: {cache.path(manifest)}")
+            _log_blackboxes(hit)
             return hit
         log.note(f"cache miss: {cache.path(manifest)}")
     log.note(
@@ -1136,6 +1162,7 @@ def elaborate(
         root,
         frontend=f"read_{used}",
     )
+    _log_blackboxes(design)
     if cache is not None:
         path = cache.put(manifest, design)
         log.note(f"cache write: {path}")
@@ -1261,6 +1288,42 @@ def design_summary(design: Design) -> list[str]:
         f"across {len(design.connectivity)} nets",
         f"  boundaries:   {len(design.boundaries)}",
     ]
+
+
+def blackbox_summary(design: Design) -> list[str]:
+    """One log line per black box: its scope and what the design cannot see.
+
+    An unresolved module has no declaration, so its port count covers only
+    the ports the instantiation connects. A module marked with a
+    ``(* blackbox *)`` attribute has a body the design cannot read. Any other
+    black box has no module body. A declared module's port count is its
+    declared port count.
+    """
+    lines: list[str] = []
+    for scope in design.scopes:
+        if not scope.blackbox:
+            continue
+        count = len(scope.ports)
+        count_text = "1 port" if count == 1 else f"{count} ports"
+        if scope.unresolved:
+            reason = "no module declaration"
+            ports = f"{count_text} from the instantiation"
+        elif scope.blackbox_attr:
+            reason = "module body unavailable, marked (* blackbox *)"
+            ports = f"{count_text} declared"
+        else:
+            reason = "no module body"
+            ports = f"{count_text} declared"
+        lines.append(
+            f"  black box: {scope.name} ({scope.module or '?'}), "
+            f"{reason}, {ports}"
+        )
+    return lines
+
+
+def _log_blackboxes(design: Design) -> None:
+    for line in blackbox_summary(design):
+        log.note(line)
 
 
 def _report_warnings(warnings: Sequence[str]) -> None:

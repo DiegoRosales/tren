@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tren import log  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.elaborate import _run  # noqa: E402
-from tren.ir import Design  # noqa: E402
+from tren.ir import Design, Port, Scope  # noqa: E402
 from tren.manifest import Manifest  # noqa: E402
 
 
@@ -252,6 +252,45 @@ class RunWiringTests(unittest.TestCase):
                 logger.close()
             text = path.read_text(encoding="utf-8")
         self.assertIn("cache hit: /cache/abc.json", text)
+
+    def test_a_cache_hit_logs_the_black_boxes(self) -> None:
+        from tren.elaborate import elaborate
+
+        design = Design(
+            top="top",
+            scopes=(
+                Scope(
+                    name="top.u_ram",
+                    module="ram_model",
+                    blackbox=True,
+                    unresolved=True,
+                    ports=(Port(name="addr", direction="unknown", width=8),),
+                ),
+            ),
+        )
+
+        class Cache:
+            def get(self, manifest: Manifest) -> Design:
+                return design
+
+            def path(self, manifest: Manifest) -> Path:
+                return Path("/cache/abc.json")
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.Logger(path)
+            log.set_active(logger)
+            try:
+                elaborate(Manifest(sources=("a.sv",)), td, cache=Cache())
+            finally:
+                log.set_active(None)
+                logger.close()
+            text = path.read_text(encoding="utf-8")
+        self.assertIn(
+            "black box: top.u_ram (ram_model), no module declaration, "
+            "1 port from the instantiation",
+            text,
+        )
 
     def test_a_missing_manifest_is_recorded_as_an_error(self) -> None:
         from tren.elaborate import main

@@ -199,6 +199,8 @@ class Scope:
     # line range to highlight (the instantiation in its parent).
     rtl: tuple[str, ...] = ()
     rtl_focus: tuple[int, int] = (1, 1)
+    # The module carries a `(* blackbox *)` attribute in the source.
+    blackbox_attr: bool = False
 
 
 @dataclass(frozen=True)

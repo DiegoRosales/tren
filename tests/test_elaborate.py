@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tren import log  # noqa: E402
 from tren.cache import IrCache  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.importer import import_manifest  # noqa: E402
@@ -37,6 +38,7 @@ from tren.elaborate import (  # noqa: E402
     _tool_diagnostics,
     _type_range,
     _type_string,
+    blackbox_summary,
     build_design,
     elaborate,
     error_log_text,
@@ -627,6 +629,66 @@ class BuildDesignUnitTests(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+class BlackboxSummaryTests(unittest.TestCase):
+    """The run log names each black box and what the design cannot see."""
+
+    def _design(self) -> Design:
+        return Design(
+            top="top",
+            scopes=(
+                Scope(
+                    name="top",
+                    module="top",
+                    ports=(Port(name="clk", direction="input", width=1),),
+                ),
+                Scope(
+                    name="top.u_ram",
+                    module="ram_model",
+                    blackbox=True,
+                    unresolved=True,
+                    ports=(
+                        Port(name="addr", direction="unknown", width=8),
+                        Port(name="clk", direction="unknown", width=1),
+                    ),
+                ),
+                Scope(
+                    name="top.u_sram",
+                    module="sram_stub",
+                    blackbox=True,
+                    ports=(Port(name="we", direction="input", width=1),),
+                ),
+                Scope(
+                    name="top.u_ip",
+                    module="vendor_ip",
+                    blackbox=True,
+                    blackbox_attr=True,
+                    ports=(Port(name="din", direction="input", width=1),),
+                ),
+            ),
+        )
+
+    def test_names_each_black_box_and_its_missing_piece(self) -> None:
+        lines = blackbox_summary(self._design())
+        self.assertEqual(
+            lines,
+            [
+                "  black box: top.u_ram (ram_model), no module declaration, "
+                "2 ports from the instantiation",
+                "  black box: top.u_sram (sram_stub), no module body, "
+                "1 port declared",
+                "  black box: top.u_ip (vendor_ip), module body unavailable, "
+                "marked (* blackbox *), 1 port declared",
+            ],
+        )
+
+    def test_no_black_boxes_means_no_lines(self) -> None:
+        design = Design(
+            top="top",
+            scopes=(Scope(name="top", module="top"),),
+        )
+        self.assertEqual(blackbox_summary(design), [])
+
+
 @unittest.skipUnless(
     shutil.which("yosys") and shutil.which("slang-hier") and shutil.which("slang"),
     "requires the nix dev shell (yosys/slang on PATH)",
@@ -1056,6 +1118,52 @@ class DemoAcceptanceTests(unittest.TestCase):
                 child_scope="top.u_core.g[0].u_alu_g",
             ),
             design.boundaries,
+        )
+
+    def test_black_box_is_logged_with_what_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.Logger(path)
+            log.set_active(logger)
+            try:
+                elaborate(self.manifest, REPO, cache=None)
+            finally:
+                log.set_active(None)
+                logger.close()
+            text = path.read_text(encoding="utf-8")
+        self.assertIn(
+            "black box: top.u_core.u_sram (sram_stub), no module body, "
+            "4 ports declared",
+            text,
+        )
+
+    def test_blackbox_attribute_is_distinct_from_a_bodyless_module(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tren-blackbox-attr-") as td:
+            root = Path(td)
+            (root / "marked.sv").write_text(
+                "(* blackbox *)\n"
+                "module marked(input logic din, output logic dout);\n"
+                "  assign dout = din;\n"
+                "endmodule\n"
+                "module top(input logic din, output logic dout);\n"
+                "  marked u_marked(.din(din), .dout(dout));\n"
+                "endmodule\n"
+            )
+            design = elaborate(
+                Manifest(sources=("marked.sv",), top="top"), root, cache=None
+            )
+        box = design.scope("top.u_marked")
+        assert box is not None
+        self.assertTrue(box.blackbox)
+        self.assertTrue(box.blackbox_attr)
+        self.assertFalse(box.unresolved)
+        self.assertEqual(
+            blackbox_summary(design),
+            [
+                "  black box: top.u_marked (marked), "
+                "module body unavailable, marked (* blackbox *), "
+                "2 ports declared"
+            ],
         )
 
     def test_missing_module_becomes_blackbox_scope(self) -> None:
