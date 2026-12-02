@@ -155,12 +155,14 @@ def run_tui(
     manifest: Manifest | None = None,
     manifest_path: Path | None = None,
     cache: Path | None = None,
+    error_log: Path | None = None,
 ) -> None:
     """Open the explorer on an elaborated design (a seam for unit tests).
 
     ``manifest``, ``manifest_path`` and ``cache`` give the app the session
     state it needs to add sources later. They stay optional for callers that
-    only have a design.
+    only have a design. ``error_log`` is where a live rebuild writes its full
+    failure; the CLI's ``--error-log`` reaches it here.
     """
     from .tui import TrenApp
 
@@ -171,6 +173,7 @@ def run_tui(
         manifest=manifest,
         manifest_path=manifest_path,
         cache=cache,
+        error_log=error_log,
     ).run()
 
 
@@ -343,6 +346,7 @@ def _open(
         manifest=manifest,
         manifest_path=manifest_path,
         cache=cache,
+        error_log=args.error_log,
     )
     log.note("TUI closed")
     return 0

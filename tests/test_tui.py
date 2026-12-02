@@ -11,14 +11,21 @@ Run:  nix develop . -c bash -c "PYTHONPATH=src python -m unittest discover -s te
 
 from __future__ import annotations
 
+import asyncio
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.config import Config  # noqa: E402
+from tren.elaborate import elaborate  # noqa: E402
+from tren.importer import add_sources, import_sources  # noqa: E402
 from tren.ir import (
     BitLink,
     Cell,
@@ -649,6 +656,369 @@ class DesignSwapTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(app._current_node)
             self.assertEqual(app._current_node.label.plain, "other/")
             self.assertEqual(app._scope_data(app._current_node).name, "other")
+
+
+def _worker_design(port_name: str) -> Design:
+    """Two tree rows (top and its u_core instance) with one output port."""
+    return Design(
+        top="top",
+        scopes=(
+            Scope(
+                name="top",
+                module="top",
+                instances=(Instance(name="u_core", module="core"),),
+            ),
+            Scope(
+                name="top.u_core",
+                module="core",
+                ports=(Port(name=port_name, direction="out", width=8),),
+            ),
+        ),
+    )
+
+
+async def _wait_for(pilot, predicate, timeout: float = 5.0) -> None:
+    """Pause the app until `predicate` is true; fail after `timeout`."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            raise AssertionError("condition did not become true in time")
+        await pilot.pause(0.01)
+
+
+class DefaultElaboratorTests(unittest.TestCase):
+    """The default rebuild anchors the backends and the cache like `tren open`."""
+
+    def test_it_uses_the_project_root_and_cache(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",), name="live")
+        app = TrenApp(
+            design,
+            root=Path("/project"),
+            settings=Config(),
+            manifest=manifest,
+            cache=Path("/project/.cache"),
+        )
+        warnings: list[str] = []
+
+        def fake(candidate, root, *, cache, warnings_out):
+            warnings_out.append("warning")
+            return design
+
+        with mock.patch("tren.tui.elaborate", side_effect=fake) as run:
+            result = app._elaborate_default(manifest, warnings)
+
+        self.assertIs(result, design)
+        self.assertEqual(warnings, ["warning"])
+        args, kwargs = run.call_args
+        self.assertEqual(args, (manifest, Path("/project")))
+        self.assertEqual(kwargs["cache"].directory, Path("/project/.cache"))
+        self.assertEqual(kwargs["cache"].root, Path("/project"))
+        self.assertEqual(kwargs["warnings_out"], warnings)
+
+    def test_a_design_only_app_uses_its_root_and_the_config(self) -> None:
+        design = Design(top="top")
+        app = TrenApp(
+            design,
+            root=Path("/project"),
+            settings=Config(cache_dir="config-cache"),
+        )
+        with mock.patch("tren.tui.elaborate", return_value=design) as run:
+            app._elaborate_default(Manifest(sources=("a.sv",)), [])
+
+        kwargs = run.call_args.kwargs
+        self.assertEqual(kwargs["cache"].directory, Path("config-cache"))
+        self.assertEqual(kwargs["cache"].root, Path("/project"))
+
+
+@unittest.skipUnless(
+    shutil.which("yosys") and shutil.which("slang-hier") and shutil.which("slang"),
+    "requires the nix dev shell (yosys/slang on PATH)",
+)
+class DefaultElaboratorAcceptanceTests(unittest.TestCase):
+    """The default rebuild resolves a black box with the real backends."""
+
+    def test_the_added_file_gives_the_scope_real_directions(self) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        source = repo / "docs" / "examples" / "unresolved-module" / "memory_top.sv"
+        ram_model = """\
+module ram_model
+  (input logic clk,
+   input logic [7:0] address,
+   input logic [31:0] write_data,
+   output logic [31:0] read_data);
+  assign read_data = write_data;
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copy(source, root / "memory_top.sv")
+            (root / "ram_model.sv").write_text(ram_model)
+            manifest = import_sources(
+                [str(root / "memory_top.sv")], root=root, top="memory_top"
+            )
+            initial = elaborate(manifest, root)
+            before = initial.scope("memory_top.u_memory")
+            assert before is not None
+            self.assertTrue(before.unresolved)
+            self.assertEqual(
+                {port.direction for port in before.ports}, {"unknown"}
+            )
+
+            app = TrenApp(
+                initial,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                cache=root / "cache",
+            )
+            candidate = add_sources(
+                manifest, [str(root / "ram_model.sv")], root=root
+            )
+            warnings: list[str] = []
+            design = app._elaborate_default(candidate, warnings)
+
+            after = design.scope("memory_top.u_memory")
+            assert after is not None
+            self.assertFalse(after.unresolved)
+            self.assertEqual(
+                {port.name: port.direction for port in after.ports},
+                {
+                    "clk": "in",
+                    "address": "in",
+                    "write_data": "in",
+                    "read_data": "out",
+                },
+            )
+            self.assertTrue(
+                len(design.boundaries) > len(initial.boundaries)
+            )
+            self.assertEqual(warnings, [])
+
+
+class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):
+    """A live rebuild runs off the UI thread and commits only on success."""
+
+    async def test_a_candidate_is_elaborated_off_the_ui_thread(self) -> None:
+        old = _worker_design("old_out")
+        new = _worker_design("new_out")
+        current = Manifest(sources=("a.sv",), name="live")
+        candidate = Manifest(sources=("a.sv", "b.sv"), name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        notes = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        threads = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            threads.append(threading.get_ident())
+            warnings_out.append("no declaration for 1 module(s)")
+            return new
+
+        app.elaborator = fake
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app.elaborate_candidate(candidate))
+            await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertIs(app.design, new)
+            self.assertEqual(len(threads), 1)
+            self.assertNotEqual(threads[0], threading.get_ident())
+            assert app.project is not None
+            self.assertIs(app.project.manifest, candidate)
+            self.assertEqual(
+                app.last_warnings, ["no declaration for 1 module(s)"]
+            )
+            self.assertTrue(
+                any(
+                    message == "no declaration for 1 module(s)"
+                    and kwargs.get("severity") == "warning"
+                    for message, kwargs in notes
+                )
+            )
+
+    async def test_a_slow_rebuild_keeps_the_ui_responsive(self) -> None:
+        old = _worker_design("old_out")
+        new = _worker_design("new_out")
+        current = Manifest(sources=("a.sv",), name="live")
+        candidate = Manifest(sources=("a.sv", "b.sv"), name="live")
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(manifest)
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("the test did not release the rebuild")
+            return new
+
+        app = TrenApp(old, settings=Config(), manifest=current)
+        app.elaborator = fake
+        app.notify = lambda *args, **kwargs: None
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            start = app._index
+            self.assertTrue(app.elaborate_candidate(candidate))
+            await _wait_for(pilot, entered.is_set)
+
+            self.assertIn(
+                "elaborating live...", str(app.query_one("#status").content)
+            )
+            await asyncio.wait_for(pilot.press("j"), timeout=2.0)
+            await pilot.pause()
+            self.assertNotEqual(app._index, start)
+
+            self.assertFalse(app.elaborate_candidate(candidate))
+            self.assertEqual(len(calls), 1)
+
+            release.set()
+            await _wait_for(pilot, lambda: app.elaborating is None)
+            self.assertIs(app.design, new)
+            assert app.project is not None
+            self.assertIs(app.project.manifest, candidate)
+            self.assertNotIn(
+                "elaborating", str(app.query_one("#status").content)
+            )
+
+    async def test_on_success_can_discard_the_candidate(self) -> None:
+        old = _worker_design("old_out")
+        new = _worker_design("new_out")
+        candidate = Manifest(sources=("a.sv", "b.sv"), name="live")
+        app = TrenApp(old, settings=Config(), manifest=Manifest(sources=("a.sv",)))
+        notes = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        seen = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            warnings_out.append("candidate warning")
+            return new
+
+        def discard(manifest: Manifest, design: Design) -> bool:
+            seen.append((manifest, design))
+            return False
+
+        app.elaborator = fake
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(
+                app.elaborate_candidate(candidate, on_success=discard)
+            )
+            await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertEqual(seen, [(candidate, new)])
+            self.assertIs(app.design, old)
+            self.assertEqual(app.last_warnings, [])
+            self.assertEqual(notes, [])
+
+    async def test_on_success_commit_publishes_the_warnings(self) -> None:
+        old = _worker_design("old_out")
+        new = _worker_design("new_out")
+        candidate = Manifest(sources=("a.sv", "b.sv"), name="live")
+        app = TrenApp(old, settings=Config(), manifest=Manifest(sources=("a.sv",)))
+        notes = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            warnings_out.append("candidate warning")
+            return new
+
+        def keep(manifest: Manifest, design: Design) -> bool:
+            app.set_design(design, manifest=manifest)
+            return True
+
+        app.elaborator = fake
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(
+                app.elaborate_candidate(candidate, on_success=keep)
+            )
+            await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertIs(app.design, new)
+            assert app.project is not None
+            self.assertIs(app.project.manifest, candidate)
+            self.assertEqual(app.last_warnings, ["candidate warning"])
+            self.assertEqual(len(notes), 1)
+            message, kwargs = notes[0]
+            self.assertEqual(message, "candidate warning")
+            self.assertEqual(kwargs.get("severity"), "warning")
+
+    async def test_a_backend_failure_keeps_the_live_design(self) -> None:
+        old = _worker_design("old_out")
+        current = Manifest(sources=("a.sv",), name="live")
+        candidate = Manifest(sources=("a.sv", "b.sv"), name="live")
+        with tempfile.TemporaryDirectory() as td:
+            error_log = Path(td) / "tren_error.log"
+            app = TrenApp(
+                old,
+                root=Path(td),
+                settings=Config(),
+                manifest=current,
+                error_log=error_log,
+            )
+            app.last_warnings = ["live warning"]
+            notes = []
+            app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+            def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+                warnings_out.append("kept warning")
+                raise subprocess.CalledProcessError(
+                    1,
+                    ["yosys", "-p", "read_verilog a.sv"],
+                    stderr="parse error",
+                )
+
+            app.elaborator = fake
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app.elaborate_candidate(candidate))
+                await _wait_for(pilot, lambda: app.elaborating is None)
+
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, current)
+                self.assertIsNone(app.elaborating)
+                self.assertEqual(app.last_warnings, ["live warning"])
+                self.assertIn(
+                    "yosys failed (exit 1)", app.last_error or ""
+                )
+                self.assertEqual(len(notes), 1)
+                message, kwargs = notes[0]
+                self.assertIn("yosys failed (exit 1)", message)
+                self.assertIn(str(error_log.resolve()), message)
+                self.assertEqual(kwargs.get("severity"), "error")
+                self.assertTrue(error_log.exists())
+                text = error_log.read_text()
+                self.assertIn("parse error", text)
+                self.assertIn("kept warning", text)
+                self.assertNotIn(
+                    "elaborating", str(app.query_one("#status").content)
+                )
+
+    async def test_a_non_backend_failure_is_reported(self) -> None:
+        old = _worker_design("old_out")
+        candidate = Manifest(sources=("a.sv",), name="live")
+        app = TrenApp(old, settings=Config(), manifest=candidate)
+        app.last_warnings = ["live warning"]
+        notes = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            warnings_out.append("candidate warning")
+            raise OSError("slang-hier: not found")
+
+        app.elaborator = fake
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app.elaborate_candidate(candidate))
+            await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertIs(app.design, old)
+            self.assertEqual(app.last_warnings, ["live warning"])
+            self.assertIn("slang-hier: not found", app.last_error or "")
+            self.assertEqual(notes[0][1].get("severity"), "error")
+            self.assertIn("slang-hier: not found", notes[0][0])
 
 
 if __name__ == "__main__":

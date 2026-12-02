@@ -416,6 +416,22 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(launch.call_args.kwargs["manifest_path"], path)
 
+    def test_main_passes_the_error_log_to_the_tui(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with mock.patch(
+            "tren.bringup.load_config", return_value=_loaded(Config())
+        ), mock.patch(
+            "tren.bringup.load_target", return_value=(manifest, design)
+        ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+            io.StringIO()
+        ):
+            code = main(["a.sv", "--error-log", "logs/fail.log", "--nolog"])
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            launch.call_args.kwargs["error_log"], Path("logs/fail.log")
+        )
+
     def test_run_tui_passes_the_session_state_to_the_app(self) -> None:
         design = Design(top="top")
         manifest = Manifest(sources=("a.sv",))
@@ -436,6 +452,7 @@ class LaunchTests(unittest.TestCase):
             manifest=manifest,
             manifest_path=Path("/project/manifest.json"),
             cache=Path("/cache"),
+            error_log=None,
         )
         app.return_value.run.assert_called_once_with()
 

@@ -34,7 +34,9 @@ import argparse
 import os
 import shlex
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from rich.text import Text as RichText
@@ -54,11 +56,12 @@ from textual.widgets import (
     Tree,
 )
 
+from . import log
 from .cache import IrCache
 from .clipboard import ClipboardError, resolve_provider, write_tmux
 from .colors import port_kind, resolve_row_colors, row_style, trace_kind
 from .config import Config, ConfigError, load_config
-from .elaborate import elaborate
+from .elaborate import elaborate, tool_failure_message, write_error_log
 from .formats import BY_NAME, PathFormat, render as render_format, render_parts
 from .ir import (
     Cell,
@@ -108,6 +111,16 @@ PORT_DIR_WIDTH = 5
 SEARCH_COMMITTED_KEYS = frozenset(
     {"n", "N", "up", "down", "enter", "escape", "ctrl+enter", "tab"}
 )
+
+# Live rebuild seam: a candidate manifest and a warnings sink in, an
+# elaborated design out. The default runs the real backends; a test injects a
+# fake to control timing and failure.
+Elaborator = Callable[[Manifest, list[str]], Design]
+
+# The caller's decision after a candidate elaborates. It commits or discards
+# the candidate and returns True only when the candidate is now the live
+# design. Warnings follow the commitment, never a discarded candidate.
+Commit = Callable[[Manifest, Design], bool]
 
 # First row a window of `window` rows shows with `cursor` centred in it.
 # The finder materialises at most MAX_ROWS rows; committed, n/N walk the
@@ -816,6 +829,8 @@ class TrenApp(App[None]):
         manifest: Manifest | None = None,
         manifest_path: Path | None = None,
         cache: Path | None = None,
+        error_log: Path | None = None,
+        elaborator: Elaborator | None = None,
     ) -> None:
         super().__init__()
         settings = Config() if settings is None else settings
@@ -888,6 +903,198 @@ class TrenApp(App[None]):
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
         self._search_index_cache: SearchIndex | None = None
+        # live elaboration: the design name while a rebuild runs, else None.
+        # An add action must refuse while this is set (see
+        # `elaborate_candidate`); the status line shows the rebuild.
+        # `last_warnings` describes the live design, not a candidate that a
+        # failed or discarded rebuild left behind.
+        self.elaborating: str | None = None
+        self.last_warnings: list[str] = []
+        self.last_error: str | None = None
+        self.error_log = (
+            Path("tren_error.log") if error_log is None else Path(error_log)
+        )
+        self.elaborator: Elaborator = (
+            self._elaborate_default if elaborator is None else elaborator
+        )
+
+    # ---- live elaboration (a full rebuild off the UI thread) --------------
+
+    def _elaborate_default(
+        self, manifest: Manifest, warnings_out: list[str]
+    ) -> Design:
+        """The real rebuild: the candidate through yosys and slang, cached.
+
+        The session's root and cache anchor every stored path and the backend
+        calls. A design-only app (no Project) uses the app root and the
+        configured cache directory.
+        """
+        project = self.project
+        if project is None:
+            root, cache = self.root, Path(self._settings.cache_dir)
+        else:
+            root, cache = project.root, project.cache
+        return elaborate(
+            manifest,
+            root,
+            cache=IrCache(cache, root=root),
+            warnings_out=warnings_out,
+        )
+
+    def elaborate_candidate(
+        self,
+        manifest: Manifest,
+        *,
+        on_success: Commit | None = None,
+    ) -> bool:
+        """Rebuild the design from a candidate manifest in a worker thread.
+
+        yosys and slang have no incremental mode, so a rebuilt design is a
+        full design. The worker keeps the UI responsive; the design reaches
+        the TUI on the main thread only. The default commits it through
+        `set_design`; `on_success` lets the caller check the result first
+        (for example whether the added file resolved the target scope). It
+        commits or discards the candidate and returns True only when it
+        committed; warnings and `last_warnings` follow that commitment.
+
+        A rebuild already in flight cannot be cancelled: yosys and slang run
+        to completion, so quitting the app waits for them.
+
+        Returns False when a rebuild is already running. Add actions must
+        refuse at that point too: one rebuild rewrites the design and the
+        manifest, so a second one would race the first.
+        """
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return False
+        self.elaborating = manifest.name
+        self.last_error = None
+        warnings: list[str] = []
+        self._refresh_status()
+        log.note(
+            f"live elaborate: {manifest.name}, top={manifest.top}, "
+            f"{len(manifest.sources)} source(s)"
+        )
+        self.run_worker(
+            partial(self._elaboration_worker, manifest, warnings, on_success),
+            name="elaborate",
+            thread=True,
+            exit_on_error=False,
+        )
+        return True
+
+    def _elaboration_worker(
+        self,
+        manifest: Manifest,
+        warnings: list[str],
+        on_success: Commit | None,
+    ) -> None:
+        """Worker body: elaborate, then hand the result to the main thread."""
+        try:
+            design = self.elaborator(manifest, warnings)
+        except subprocess.CalledProcessError as exc:
+            self._from_worker(self._elaboration_failed, exc, warnings)
+        except Exception as exc:
+            self._from_worker(self._elaboration_error, exc, warnings)
+        else:
+            self._from_worker(
+                self._elaboration_done, manifest, design, warnings, on_success
+            )
+
+    def _from_worker(self, callback: Callable[..., None], *args) -> None:
+        """Run a callback on the main thread; drop it when the app has closed.
+
+        `call_from_thread` raises RuntimeError when the app is no longer
+        running, which is the normal case when the user quits a slow rebuild.
+        A callback's own RuntimeError must still surface, so re-raise it while
+        the app is alive.
+        """
+        try:
+            self.call_from_thread(callback, *args)
+        except RuntimeError:
+            if self.is_running:
+                raise
+
+    def _elaboration_done(
+        self,
+        manifest: Manifest,
+        design: Design,
+        warnings: list[str],
+        on_success: Commit | None,
+    ) -> None:
+        """Commit a finished candidate, then show its warnings.
+
+        A discarded candidate leaves the live design, `last_warnings` and the
+        notification area unchanged.
+        """
+        self.elaborating = None
+        log.note(
+            f"live elaborate: {manifest.name} ready "
+            f"({len(design.scopes)} scopes)"
+        )
+        try:
+            if on_success is None:
+                self.set_design(design, manifest=manifest)
+                committed = True
+            else:
+                committed = bool(on_success(manifest, design))
+        finally:
+            self._refresh_status()
+        if not committed:
+            log.note(f"live elaborate: {manifest.name} discarded")
+            return
+        self.last_warnings = list(warnings)
+        for warning in warnings:
+            self.notify(
+                warning,
+                title="elaboration warning",
+                severity="warning",
+                timeout=10,
+                markup=False,
+            )
+
+    def _elaboration_failed(
+        self, exc: subprocess.CalledProcessError, warnings: list[str]
+    ) -> None:
+        """Report a backend failure; the live design and manifest stay."""
+        self.elaborating = None
+        self.last_error = tool_failure_message(exc)
+        log.note(f"live elaborate failed: exit {exc.returncode}")
+        root = self.root if self.project is None else self.project.root
+        path = write_error_log(
+            exc, root=root, warnings=warnings, path=self.error_log
+        )
+        summary = self.last_error.splitlines()[0]
+        message = summary if path is None else f"{summary}\nlog: {path}"
+        self.notify(
+            message,
+            title="elaboration failed",
+            severity="error",
+            timeout=10,
+            markup=False,
+        )
+        self._refresh_status()
+
+    def _elaboration_error(self, exc: Exception, warnings: list[str]) -> None:
+        """Report a non-backend failure (a missing backend, a bad manifest)."""
+        self.elaborating = None
+        self.last_error = f"{type(exc).__name__}: {exc}"
+        log.note(f"live elaborate failed: {self.last_error}")
+        for warning in warnings:
+            log.note(f"warning: {warning}")
+        self.notify(
+            f"elaboration failed: {exc}",
+            title="elaboration failed",
+            severity="error",
+            timeout=10,
+            markup=False,
+        )
+        self._refresh_status()
 
     @property
     def _search_index(self) -> SearchIndex:
@@ -1563,7 +1770,7 @@ class TrenApp(App[None]):
             ports = header + ports
         self._ports_widget.update(ports, layout=False)
         self._clear_yank_on_move()
-        self._status_widget.update(self._selection_status(), layout=False)
+        self._refresh_status()
         self._render_pane_cue()
 
     def _panes(self) -> tuple[tuple[str, Widget], ...]:
@@ -3159,6 +3366,26 @@ class TrenApp(App[None]):
             text.append(YANKED_MARK, style=YANKED_STYLE)
         return text
 
+    def _status_text(self) -> RichText:
+        """The status line: the selection's path, plus the live rebuild state.
+
+        A rebuild appends its own marker instead of replacing the path, so
+        the user keeps their place in the hierarchy while a slow elaboration
+        runs.
+        """
+        text = self._selection_status()
+        if self.elaborating is not None:
+            text.append(
+                f"  elaborating {self.elaborating}...", style="bold #ffa62b"
+            )
+        return text
+
+    def _refresh_status(self) -> None:
+        """Repaint the status line (no-op before mount)."""
+        widget = getattr(self, "_status_widget", None)
+        if widget is not None:
+            widget.update(self._status_text(), layout=False)
+
     def _write_osc(self, payload: str) -> None:
         self.osc_events.append(payload)
         # textual 8.2.8 ships App.copy_to_clipboard — the raw OSC 52 escape
@@ -3171,7 +3398,7 @@ class TrenApp(App[None]):
         names = list(BY_NAME)
         idx = (names.index(self.yank_format.name) + 1) % len(names)
         self.yank_format = BY_NAME[names[idx]]
-        self._status_widget.update(self._selection_status())
+        self._refresh_status()
         self.notify(f"yank format: {self.yank_format.name}")
         self.bell()
 
@@ -3179,7 +3406,7 @@ class TrenApp(App[None]):
         """Mark the status line for a moment after a yank."""
         self._yank_flash = True
         self._yank_flash_key = self._selection_key()
-        self._status_widget.update(self._selection_status())
+        self._refresh_status()
         if self._yank_timer is not None:
             self._yank_timer.stop()
         self._yank_timer = self.set_timer(YANK_FLASH_SECONDS, self._clear_yanked)
@@ -3188,7 +3415,7 @@ class TrenApp(App[None]):
         self._yank_flash = False
         self._yank_flash_key = None
         self._yank_timer = None
-        self._status_widget.update(self._selection_status())
+        self._refresh_status()
 
     def _write_clipboard(self, payload: str) -> None:
         """Write the payload through the configured clipboard provider."""
