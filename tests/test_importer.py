@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -23,6 +24,7 @@ from tren.importer import (  # noqa: E402
     parse_define,
     parse_filelist,
     parse_param,
+    resolve_source,
 )
 from tren.manifest import Manifest  # noqa: E402
 
@@ -312,6 +314,59 @@ class AddSourcesTests(unittest.TestCase):
             stored = result.sources[-1]
             self.assertTrue(stored.startswith(".."), stored)
             self.assertEqual((root / stored).resolve(), outside.resolve())
+
+
+class ResolveSourceTests(unittest.TestCase):
+    """One path check shared by the modal and add_sources."""
+
+    def test_a_relative_path_resolves_from_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "rtl").mkdir()
+            source = root / "rtl" / "a.sv"
+            source.write_text("")
+            self.assertEqual(
+                resolve_source("rtl/a.sv", root=root), source.resolve()
+            )
+
+    def test_a_path_accepts_a_tilde(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "a.sv"
+            source.write_text("")
+            with mock.patch.dict(
+                "os.environ", {"HOME": td}, clear=False
+            ):
+                self.assertEqual(
+                    resolve_source("~/a.sv", root=Path("/elsewhere")),
+                    source.resolve(),
+                )
+
+    def test_a_missing_file_names_the_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError) as caught:
+                resolve_source("missing.sv", root=Path(td))
+            self.assertEqual(
+                str(caught.exception), "missing source file: missing.sv"
+            )
+
+    def test_a_directory_names_the_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "folder.sv").mkdir()
+            with self.assertRaises(ValueError) as caught:
+                resolve_source("folder.sv", root=Path(td))
+            self.assertEqual(
+                str(caught.exception), "source that is not a file: folder.sv"
+            )
+
+    def test_an_unsupported_suffix_names_the_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "notes.txt").write_text("")
+            with self.assertRaises(ValueError) as caught:
+                resolve_source("notes.txt", root=Path(td))
+            self.assertEqual(
+                str(caught.exception),
+                "unsupported source file: notes.txt",
+            )
 
 
 class ImportCliFileListTests(unittest.TestCase):

@@ -331,6 +331,27 @@ def import_sources(
     )
 
 
+def resolve_source(path: str | Path, *, root: str | Path | None = None) -> Path:
+    """Resolve one source path and return it, or raise ``ValueError``.
+
+    The path resolves from ``root`` (default: the current directory) and
+    accepts ``~``. Only an existing ``.sv`` or ``.v`` file is accepted; the
+    error text names the reason, so a caller can show it to the user.
+    """
+    root = Path.cwd() if root is None else Path(root)
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    candidate = candidate.resolve()
+    if not candidate.exists():
+        raise ValueError(f"missing source file: {path}")
+    if not candidate.is_file():
+        raise ValueError(f"source that is not a file: {path}")
+    if candidate.suffix not in _SOURCE_SUFFIXES:
+        raise ValueError(f"unsupported source file: {path}")
+    return candidate
+
+
 def add_sources(
     manifest: Manifest,
     sources: str | Path | Iterable[str | Path],
@@ -354,18 +375,10 @@ def add_sources(
     known = {(root / source).resolve() for source in manifest.sources}
     added: list[Path] = []
     for source in sources:
-        path = Path(source).expanduser()
-        if not path.is_absolute():
-            path = root / path
-        path = path.resolve()
-        if not path.exists():
-            warnings.append(f"skipping missing source file: {source}")
-            continue
-        if not path.is_file():
-            warnings.append(f"skipping source that is not a file: {source}")
-            continue
-        if path.suffix not in _SOURCE_SUFFIXES:
-            warnings.append(f"skipping unsupported source file: {source}")
+        try:
+            path = resolve_source(source, root=root)
+        except ValueError as exc:
+            warnings.append(f"skipping {exc}")
             continue
         if path in known:
             warnings.append(f"source already in the manifest: {source}")

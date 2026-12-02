@@ -40,6 +40,8 @@ from tren.ir import (
 )
 from tren.manifest import Manifest  # noqa: E402
 from tren.tui import (
+    AddSourcesScreen,
+    SearchScreen,
     TrenApp,
     TraceNode,
     _cell_row_label,
@@ -656,6 +658,494 @@ class DesignSwapTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(app._current_node)
             self.assertEqual(app._current_node.label.plain, "other/")
             self.assertEqual(app._scope_data(app._current_node).name, "other")
+
+
+def _add_design(*, resolved: bool) -> Design:
+    """A top with one ram instance that is either a stub or a real module."""
+    return Design(
+        top="top",
+        scopes=(
+            Scope(
+                name="top",
+                module="top",
+                instances=(
+                    Instance(
+                        name="u_ram",
+                        module="ram_model",
+                        blackbox=not resolved,
+                    ),
+                ),
+            ),
+            Scope(
+                name="top.u_ram",
+                module="ram_model",
+                blackbox=not resolved,
+                unresolved=not resolved,
+                ports=(
+                    Port(
+                        name="d",
+                        direction="in" if resolved else "unknown",
+                        width=8,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
+    """a: type paths into one batch, then one worker rebuild."""
+
+    async def test_a_collects_paths_and_elaborates_once(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            (root / "b.v").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            manifest = Manifest(
+                sources=("top.sv",), top="top", name="memory"
+            )
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app = TrenApp(
+                old, root=root, settings=Config(), manifest=manifest
+            )
+            app.elaborator = fake
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+
+                modal = app.screen
+                self.assertIsInstance(modal, AddSourcesScreen)
+                assert isinstance(modal, AddSourcesScreen)
+                self.assertIs(app.focused, modal.inputwidget)
+                # page keys are not printable, so the Input does not consume
+                # them; the modal must stop them before the tree pages behind.
+                index = app._index
+                await pilot.press("pagedown")
+                await pilot.pause()
+                self.assertEqual(app._index, index)
+
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(modal.pending, [(root / "a.sv").resolve()])
+                self.assertEqual(modal.inputwidget.value, "")
+                self.assertIs(app.screen, modal)
+
+                await pilot.press(*"b.v")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(
+                    modal.pending,
+                    [(root / "a.sv").resolve(), (root / "b.v").resolve()],
+                )
+                self.assertIn(
+                    "2 file(s) pending", str(modal.pendinglabel.content)
+                )
+
+                await pilot.press("ctrl+enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.screen is not modal,
+                )
+
+                self.assertIsNone(app._add)
+                self.assertEqual(len(calls), 1, "one rebuild for the batch")
+                candidate = calls[0]
+                self.assertEqual(
+                    candidate.sources, ("top.sv", "a.sv", "b.v")
+                )
+                self.assertEqual(candidate.top, "top")
+                self.assertEqual(candidate.name, "memory")
+                self.assertIs(app.design, new)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, candidate)
+                self.assertIs(app.project.design, new)
+                self.assertTrue(
+                    any(
+                        "resolved 1 unresolved scope(s)" in message
+                        for message, _ in notes
+                    ),
+                    notes,
+                )
+
+    async def test_enter_on_an_empty_line_commits(self) -> None:
+        """The terminal-safe commit path: Enter again after the last path."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(modal.inputwidget.value, "")
+                self.assertEqual(len(modal.pending), 1)
+                self.assertIs(app.screen, modal)
+
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.screen is not modal,
+                )
+
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0].sources, ("top.sv", "a.sv"))
+                self.assertIs(app.design, new)
+
+    async def test_ctrl_enter_adds_the_typed_path_before_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return _add_design(resolved=True)
+
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                self.assertEqual(modal.inputwidget.value, "a.sv")
+
+                await pilot.press("ctrl+enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.screen is not modal,
+                )
+
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0].sources, ("top.sv", "a.sv"))
+                self.assertEqual(modal.pending, [(root / "a.sv").resolve()])
+
+    async def test_a_duplicate_at_commit_does_not_block_the_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return _add_design(resolved=True)
+
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(
+                    modal.pending, [(root / "a.sv").resolve()]
+                )
+
+                modal.inputwidget.value = "a.sv"
+                await pilot.press("ctrl+enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.screen is not modal,
+                )
+
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0].sources, ("top.sv", "a.sv"))
+
+    async def test_ctrl_u_clears_the_input_and_keeps_the_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                selected = app._selected_scope_path()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"abc")
+                await pilot.pause()
+                self.assertEqual(modal.inputwidget.value, "abc")
+
+                await pilot.press("ctrl+u")
+                await pilot.pause()
+
+                self.assertEqual(modal.inputwidget.value, "")
+                self.assertEqual(app._selected_scope_path(), selected)
+
+    async def test_the_commit_writes_the_manifest_back(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            manifest = Manifest(sources=("top.sv",), name="memory")
+            manifest_path = root / "manifest.json"
+            manifest.write(manifest_path)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+            )
+            app.elaborator = lambda candidate, warnings: _add_design(
+                resolved=True
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.project is not None
+                    and app.project.manifest.sources == ("top.sv", "a.sv"),
+                )
+
+                written = Manifest.read(manifest_path)
+                self.assertEqual(written.sources, ("top.sv", "a.sv"))
+
+    async def test_the_modal_rejects_a_bad_path_and_keeps_the_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "folder.sv").mkdir()
+            (root / "notes.txt").write_text("")
+            (root / "a.sv").write_text("")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.elaborator = lambda manifest, warnings: _add_design(
+                resolved=True
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+
+                for text, expected in (
+                    ("missing.sv", "missing source file: missing.sv"),
+                    ("folder.sv", "source that is not a file: folder.sv"),
+                    ("notes.txt", "unsupported source file: notes.txt"),
+                ):
+                    with self.subTest(text=text):
+                        modal.inputwidget.value = text
+                        await pilot.press("enter")
+                        await pilot.pause()
+                        self.assertIn(
+                            expected, str(modal.errorlabel.content)
+                        )
+                        self.assertEqual(modal.pending, [])
+                        modal.inputwidget.value = ""
+
+                modal.inputwidget.value = ""
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(
+                    modal.pending, [(root / "a.sv").resolve()]
+                )
+                modal.inputwidget.value = "a.sv"
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(
+                    "already in the batch", str(modal.errorlabel.content)
+                )
+                self.assertEqual(
+                    modal.pending, [(root / "a.sv").resolve()]
+                )
+
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertIsNone(app._add)
+
+    async def test_escape_discards_the_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            old = _add_design(resolved=False)
+            manifest = Manifest(sources=("top.sv",))
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return _add_design(resolved=True)
+
+            app = TrenApp(
+                old, root=root, settings=Config(), manifest=manifest
+            )
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+
+                await pilot.press("escape")
+                await pilot.pause()
+
+                self.assertIsNone(app._add)
+                self.assertIsNot(app.screen, modal)
+                self.assertEqual(calls, [])
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, manifest)
+
+    async def test_a_batch_with_no_resolution_says_so(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=False)
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.elaborator = lambda manifest, warnings: new
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.press("ctrl+enter")
+                await _wait_for(pilot, lambda: app.elaborating is None)
+
+                self.assertIs(app.design, new)
+                assert app.project is not None
+                self.assertEqual(app.project.manifest.sources, ("top.sv", "a.sv"))
+                self.assertIn(
+                    "no unresolved scope resolved",
+                    " ".join(message for message, _ in notes),
+                )
+
+    async def test_a_design_only_app_refuses(self) -> None:
+        app = TrenApp(_add_design(resolved=False), settings=Config())
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+
+            self.assertNotIsInstance(app.screen, AddSourcesScreen)
+            self.assertIsNone(app._add)
+            self.assertIn(
+                "no manifest for this design",
+                " ".join(message for message, _ in notes),
+            )
+
+
+class SearchInputKeyTests(unittest.IsolatedAsyncioTestCase):
+    """ctrl+u edits the finder query, not the tree behind the modal."""
+
+    async def test_ctrl_u_clears_the_query_and_keeps_the_tree(self) -> None:
+        app = TrenApp(_add_design(resolved=False), settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            selected = app._selected_scope_path()
+            await pilot.press("slash")
+            await pilot.pause()
+            search = app.screen
+            assert isinstance(search, SearchScreen)
+            await pilot.press(*"abc")
+            await pilot.pause()
+            self.assertEqual(search.inputwidget.value, "abc")
+
+            await pilot.press("ctrl+u")
+            await pilot.pause()
+
+            self.assertEqual(search.inputwidget.value, "")
+            self.assertEqual(app._selected_scope_path(), selected)
 
 
 def _worker_design(port_name: str) -> Design:

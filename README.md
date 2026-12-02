@@ -162,6 +162,7 @@ pane.
 | `enter` | show the selection in the centre RTL pane with context - tree, the highlighted module; I/O, the selected port's declaration |
 | `ctrl+u` | tree: step up one level, current scope first - a port/net leaf jumps to its own module, a module row to its parent |
 | `/` | open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump) |
+| `a` | add source files as one batch: type a path and press enter to add it, then ctrl+enter (or enter on an empty line) to re-elaborate once |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |
 | `d` `L` | trace drivers / loads of the selected signal (opens the trace split; in the trace pane, switch direction) |

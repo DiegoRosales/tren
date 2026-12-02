@@ -21,6 +21,8 @@ level, 1/2/3 pane select, z zoom the active pane, n toggle the source
 line numbers, y yank,
 / global search (modules, instances, ports, nets, files; enter
 commits, n/N walk the matches, ctrl+enter selects and closes),
+a add source files as one batch (enter adds a path, enter on an empty line or
+ctrl+enter rebuilds),
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
 right/left = l/h; in the trace split right descends and left goes
@@ -63,6 +65,7 @@ from .colors import port_kind, resolve_row_colors, row_style, trace_kind
 from .config import Config, ConfigError, load_config
 from .elaborate import elaborate, tool_failure_message, write_error_log
 from .formats import BY_NAME, PathFormat, render as render_format, render_parts
+from .importer import add_sources, resolve_source
 from .ir import (
     Cell,
     CellPin,
@@ -154,6 +157,11 @@ def load_design(fixture: Path | None = None) -> Design:
 def _scope_parent(path: str) -> str | None:
     parts = path.rsplit(".", 1)
     return parts[0] if len(parts) == 2 else None
+
+
+def _unresolved_scopes(design: Design) -> set[str]:
+    """Paths of the scopes the source set does not declare."""
+    return {scope.name for scope in design.scopes if scope.unresolved}
 
 
 def _bit_range(width: int, declared: str | None = None) -> str:
@@ -727,6 +735,129 @@ Committed, a bottom pane lists the matched source lines (vim's
         )
 
 
+class AddSourcesScreen(ModalScreen[list[Path] | None]):
+    """Add source files to the session as one batch.
+
+    Enter checks one path and appends it to the pending list; the modal stays
+    open, so several paths collect before the rebuild. Enter on an empty line
+    or Ctrl+Enter commits the batch and closes the modal; escape closes it
+    without a change. The empty-line commit is the terminal-safe path: a
+    terminal that cannot encode Ctrl+Enter sends it as Enter, so the Input
+    adds the path and the next Enter applies the batch. Only an existing
+    ``.sv`` or ``.v`` file is accepted. A path resolves from the session
+    root, and ``~`` is accepted. The error under the input names the reason a
+    path was rejected, so the user can correct it without guessing.
+    """
+
+    BINDINGS = [
+        Binding("ctrl+enter", "commit", "add batch", show=False),
+        Binding("escape", "dismiss", "close", show=False),
+    ]
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+        self.pending: list[Path] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Add source files", id="add-title")
+            yield Input(
+                placeholder="path to a .sv or .v file",
+                id="add-input",
+            )
+            yield Label("", id="add-error")
+            yield Static("", id="add-pending")
+            yield Label(
+                "enter: add the path; enter on an empty line or ctrl+enter: "
+                "commit the batch; escape: close",
+                id="add-hint",
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.inputwidget = self.query_one("#add-input", Input)
+        self.errorlabel = self.query_one("#add-error", Label)
+        self.pendinglabel = self.query_one("#add-pending", Static)
+        self.pendinglabel.styles.height = "1fr"
+        self._render_pending()
+        self.inputwidget.focus()
+        self._app = self.app  # type: ignore[assignment]
+        self._app._add = self  # type: ignore[attr-defined]
+
+    def on_unmount(self) -> None:
+        self._app._add = None  # type: ignore[attr-defined]
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter adds a path; on an empty line it commits the batch."""
+        text = event.value.strip()
+        if not text:
+            self.action_commit()
+            return
+        self._add(text)
+
+    def _add(self, text: str, *, commit: bool = False) -> bool:
+        """Validate and append one path; return True when it was added.
+
+        A duplicate is rejected while the user adds paths one by one. At
+        commit time the path is already pending, so clear it and let the
+        batch proceed instead of blocking the commit.
+        """
+        text = text.strip()
+        if not text:
+            return False
+        try:
+            path = resolve_source(text, root=self.root)
+        except ValueError as exc:
+            self._error(str(exc))
+            return False
+        if path in self.pending:
+            if commit:
+                self.inputwidget.value = ""
+                self._error("")
+                return True
+            self._error(f"already in the batch: {text}")
+            return False
+        self.pending.append(path)
+        self.inputwidget.value = ""
+        self._error("")
+        self._render_pending()
+        return True
+
+    def _error(self, message: str) -> None:
+        self.errorlabel.update(message)
+        if message:
+            self.app.bell()
+
+    def _render_pending(self) -> None:
+        if not self.pending:
+            self.pendinglabel.update("no files pending")
+            return
+        rows = [f"{index}. {path}" for index, path in enumerate(self.pending, 1)]
+        rows.append("")
+        rows.append(
+            f"{len(self.pending)} file(s) pending; enter on an empty line "
+            "or ctrl+enter re-elaborates"
+        )
+        self.pendinglabel.update("\n".join(rows))
+
+    def action_commit(self) -> None:
+        """Commit the batch, including a path still in the input.
+
+        A path that does not validate keeps the modal open and leaves the
+        pending batch intact. Ctrl+Enter is the primary key; Enter on an empty
+        line reaches the same action on terminals that send Ctrl+Enter as
+        Enter.
+        """
+        text = self.inputwidget.value.strip()
+        if text and not self._add(text, commit=True):
+            return
+        if not self.pending:
+            self.app.bell()
+            return
+        self.dismiss(list(self.pending))
+
+
 class TrenApp(App[None]):
     TITLE = "tren (textual)"
     BINDINGS = [
@@ -761,6 +892,7 @@ class TrenApp(App[None]):
         # trace split routes enter to descend while it is open
         Binding("ctrl+u", "go_up_level", "up level", priority=True),
         Binding("/", "open_search", "search", priority=True),
+        Binding("a", "add_sources", "add sources", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
         Binding("d", "trace_drivers", "drivers", priority=True),
@@ -899,6 +1031,8 @@ class TrenApp(App[None]):
         self._cheat: "CheatSheet | None" = None
         # the / global search when it is on screen
         self._search: "SearchScreen | None" = None
+        # the a add-sources modal when it is on screen
+        self._add: "AddSourcesScreen | None" = None
         # The finder's index is an O(scopes) walk of the IR; build it on the
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
@@ -3022,6 +3156,126 @@ class TrenApp(App[None]):
             return
         self.push_screen(SearchScreen())
 
+    def action_add_sources(self) -> None:
+        """a: type source paths into one batch, then re-elaborate once.
+
+        The batch is merged into the live manifest and rebuilt in the same
+        worker as every other live elaboration. A design-only app has no
+        manifest to merge into, so it refuses with a message instead.
+        """
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return
+        if self._add is not None:
+            self.bell()
+            return
+        if self.project is None:
+            self.notify(
+                "no manifest for this design; cannot add sources",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        self.push_screen(
+            AddSourcesScreen(self.project.root), self._add_sources_chosen
+        )
+
+    def _add_sources_chosen(self, paths: list[Path] | None) -> None:
+        """Commit one batch of added source files and rebuild once."""
+        project = self.project
+        if not paths or project is None:
+            return
+        before = _unresolved_scopes(self.design)
+        warnings: list[str] = []
+        candidate = add_sources(
+            project.manifest, paths, root=project.root, warnings_out=warnings
+        )
+        for warning in warnings:
+            self.notify(
+                warning,
+                title="source not added",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+        if candidate is project.manifest:
+            self.notify(
+                "no source files added",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        added = len(candidate.sources) - len(project.manifest.sources)
+
+        def commit(manifest: Manifest, design: Design) -> bool:
+            self.set_design(design, manifest=manifest)
+            self._write_manifest(manifest)
+            resolved = before - _unresolved_scopes(design)
+            if resolved:
+                self.notify(
+                    f"resolved {len(resolved)} unresolved scope(s); "
+                    f"added {added} source(s)",
+                    title="sources added",
+                    timeout=8,
+                    markup=False,
+                )
+            else:
+                self.notify(
+                    f"added {added} source(s); no unresolved scope resolved",
+                    title="sources added",
+                    timeout=8,
+                    markup=False,
+                )
+            return True
+
+        self.elaborate_candidate(candidate, on_success=commit)
+
+    def _write_manifest(self, manifest: Manifest) -> None:
+        """Write the live manifest back when the session opened one.
+
+        A session with no manifest path keeps its manifest in memory. A write
+        failure is reported but does not undo the design: the session can
+        still use the new design, and the user can fix the path or permissions.
+        """
+        project = self.project
+        if project is None or project.manifest_path is None:
+            return
+        try:
+            manifest.write(project.manifest_path)
+        except OSError as exc:
+            self.notify(
+                f"could not write {project.manifest_path}: {exc}",
+                title="manifest not saved",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            log.note(f"manifest write failed: {project.manifest_path}: {exc}")
+            return
+        log.note(f"manifest written: {project.manifest_path}")
+
+    def check_action(
+        self, action: str, parameters: tuple[object, ...]
+    ) -> bool | None:
+        """Yield ctrl+u to an open modal's Input instead of the tree.
+
+        ``go_up_level`` is a priority binding, so without this the app action
+        wins over the focused Input and moves the selection behind the modal.
+        """
+        if action == "go_up_level" and (
+            getattr(self, "_add", None) is not None
+            or getattr(self, "_search", None) is not None
+        ):
+            return False
+        return True
+
     async def on_event(self, event: events.Event) -> None:
         """The cheatsheet yields to any key: dismiss it, then dispatch on.
 
@@ -3062,6 +3316,12 @@ class TrenApp(App[None]):
             # behind the modal. Stop them; the cheatsheet above
             # already popped itself and lets the pane take the page key.
             if self._search is not None and event.key in ("pageup", "pagedown"):
+                event.stop()
+                return
+            # The add-sources modal keeps its Input focused, so printable
+            # keys cannot reach the app. page up/down are not printable and
+            # would still page the tree behind it; stop them here.
+            if self._add is not None and event.key in ("pageup", "pagedown"):
                 event.stop()
                 return
         await super().on_event(event)
