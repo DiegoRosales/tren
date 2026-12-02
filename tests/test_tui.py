@@ -474,5 +474,182 @@ class UnresolvedHierarchyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app._row_colors["unresolved"])
 
 
+class DesignSwapTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _design(port_name: str, width: int = 8, top: str = "top") -> Design:
+        return Design(
+            top=top,
+            scopes=(
+                Scope(
+                    name=top,
+                    module=top,
+                    instances=(Instance(name="u_core", module="core"),),
+                ),
+                Scope(
+                    name=f"{top}.u_core",
+                    module="core",
+                    ports=(Port(name=port_name, direction="out", width=width),),
+                ),
+            ),
+        )
+
+    async def test_swap_rebuilds_the_tree_and_keeps_the_selection(self) -> None:
+        old = self._design("old_out")
+        new = self._design("new_out", width=16)
+        before = old.to_json()
+        app = TrenApp(old, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_core"))
+            self.assertIn("old_out", str(app.query_one("#ports").content))
+            app._user_cut.add("top.u_core")
+            app._cells_by_module["top"] = {}
+            app._cell_pins_by_module["top"] = {}
+            app._search_index
+            self.assertIsNotNone(app._search_index_cache)
+
+            app.set_design(new)
+            await pilot.pause()
+
+            self.assertIs(app.design, new)
+            self.assertEqual(set(app._scopes), {"top", "top.u_core"})
+            self.assertIsNotNone(app._current_node)
+            self.assertEqual(app._current_node.data["scope"].name, "top.u_core")
+            ports = str(app.query_one("#ports").content)
+            self.assertIn("new_out", ports)
+            self.assertNotIn("old_out", ports)
+            self.assertTrue(
+                any("new_out" in node.label.plain for node in app._visible())
+            )
+            self.assertIn("top.u_core", app._user_cut)
+            self.assertEqual(app._cells_by_module, {})
+            self.assertEqual(app._cell_pins_by_module, {})
+            self.assertIsNone(app._search_index_cache)
+            self.assertEqual(old.to_json(), before)
+
+    async def test_swap_closes_the_trace_split(self) -> None:
+        old = self._design("old_out")
+        new = self._design("new_out")
+        app = TrenApp(old, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._trace_open = True
+            app._trace_root = TraceNode("top", "clk", None)
+            app._trace_cursor = app._trace_root
+            app._render_panes()
+            await pilot.pause()
+            self.assertTrue(app._trace_widget.display)
+
+            app.set_design(new)
+            await pilot.pause()
+
+            self.assertFalse(app._trace_open)
+            self.assertIsNone(app._trace_root)
+            self.assertIsNone(app._trace_cursor)
+            self.assertFalse(app._trace_widget.display)
+
+    async def test_swap_keeps_the_cut_marker(self) -> None:
+        old = self._design("old_out")
+        new = self._design("new_out")
+        app = TrenApp(old, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_core"))
+            await pilot.press("X")
+            await pilot.pause()
+            self.assertEqual(app._current_node.label.plain, "u_core/✂")
+            self.assertEqual(app._current_node.data["label"], "u_core/")
+
+            app.set_design(new)
+            await pilot.pause()
+
+            self.assertEqual(app._current_node.label.plain, "u_core/✂")
+            self.assertEqual(app._current_node.data["label"], "u_core/")
+            self.assertIn("top.u_core", app._user_cut)
+            self.assertIn("USER CUT", str(app.query_one("#ports").content))
+            await pilot.press("X")
+            await pilot.pause()
+            self.assertEqual(app._current_node.label.plain, "u_core/")
+
+    async def test_swap_updates_the_project_manifest(self) -> None:
+        old = self._design("old_out")
+        new = self._design("new_out")
+        manifest = Manifest(sources=("a.sv",))
+        app = TrenApp(old, settings=Config(), manifest=manifest)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            candidate = Manifest(sources=("a.sv", "b.sv"))
+            app.set_design(new, manifest=candidate)
+            await pilot.pause()
+
+            self.assertIsNotNone(app.project)
+            assert app.project is not None
+            self.assertIs(app.project.design, new)
+            self.assertIs(app.project.manifest, candidate)
+
+    @staticmethod
+    def _fixture_design(port_name: str) -> Design:
+        """Module-keyed scopes, like the bundled fixture."""
+        return Design(
+            top="top",
+            scopes=(
+                Scope(
+                    name="top",
+                    module="top",
+                    instances=(Instance(name="u_core", module="core"),),
+                ),
+                Scope(
+                    name="core",
+                    module="core",
+                    ports=(Port(name=port_name, direction="out", width=8),),
+                ),
+            ),
+        )
+
+    async def test_swap_keeps_a_fixture_instance_under_its_parent(self) -> None:
+        old = self._fixture_design("old_out")
+        new = self._fixture_design("new_out")
+        app = TrenApp(old, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_instance_row("top", "u_core"))
+
+            app.set_design(new)
+            await pilot.pause()
+
+            self.assertIsNotNone(app._current_node)
+            self.assertEqual(app._current_node.label.plain, "top/")
+
+    async def test_mount_without_a_top_scope_stays_unselected(self) -> None:
+        design = Design(
+            top="missing",
+            scopes=(Scope(name="root", module="root"),),
+        )
+        app = TrenApp(design, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+
+            self.assertIsNone(app._current_node)
+            self.assertEqual(app._index, -1)
+            self.assertEqual(
+                [node.label.plain for node in app._visible()], ["root/"]
+            )
+
+    async def test_swap_falls_back_to_the_new_top(self) -> None:
+        old = self._design("old_out")
+        new = self._design("new_out", top="other")
+        app = TrenApp(old, settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_core"))
+
+            app.set_design(new)
+            await pilot.pause()
+
+            self.assertIsNotNone(app._current_node)
+            self.assertEqual(app._current_node.label.plain, "other/")
+            self.assertEqual(app._scope_data(app._current_node).name, "other")
+
+
 if __name__ == "__main__":
     unittest.main()

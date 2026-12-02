@@ -775,6 +775,38 @@ class TrenApp(App[None]):
         if project is not None:
             self.project = replace(project, design=design)
 
+    def set_design(
+        self, design: Design, *, manifest: Manifest | None = None
+    ) -> None:
+        """Apply an elaborated design without a restart.
+
+        The selected scope path and the user cuts survive the swap; caches
+        keyed on the old design do not. The caller owns the candidate design
+        and manifest, so a discarded candidate never reaches this method.
+
+        ``manifest`` is the candidate that produced the design. Pass it to
+        keep the project pair in step; a design-only app ignores it.
+        """
+        selected = self._selected_scope_path()
+        self.design = design
+        if manifest is not None and self.project is not None:
+            self.project = replace(self.project, manifest=manifest)
+        self._scopes = {s.name: s for s in design.scopes}
+        self._cells_by_module.clear()
+        self._cell_pins_by_module.clear()
+        self._search_index_cache = None
+        self._close_trace(render=False)
+        self._render_target = None
+        self._focus = None
+        self.port_index = 0
+        self._build_tree()
+        restored = selected is not None and self._select_path(selected)
+        if not restored:
+            restored = self._select_path(design.top)
+        if not restored:
+            self._select(0)
+        self._render_panes()
+
     def __init__(
         self,
         design: Design,
@@ -922,8 +954,6 @@ class TrenApp(App[None]):
         self._status_widget = self.query_one("#status")
         self._status_widget.styles.height = 1
         self._status_widget.styles.background = STATUS_BG
-        self._index = -1
-        self._current_node = None
         # three columns: tree / centre / ports; panes fill the viewport so
         # size.height is stable (not content-driven) for auto-follow
         for _, widget in self._panes():
@@ -940,15 +970,43 @@ class TrenApp(App[None]):
         self._trace_widget.styles.background = TRACE_PANE_BG
         self._trace_widget.display = False
         self._apply_layout()
+        self._build_tree()
+        if self._scopes.get(self.design.top) is not None:
+            # the cursor starts on the top-module row, so the source pane
+            # opens on the design top instead of an empty pane. Without a
+            # selection the first j "selects" row 0 - a move the eye cannot
+            # see, since the cursor was implicitly there all along
+            self._select(0)
+        self._render_panes()
 
-        roots = [s for s in self.design.scopes if _scope_parent(s.name) not in self._scopes]
+    # ---- tree construction ------------------------------------------------
+
+    def _build_tree(self) -> None:
+        """Build the tree rows for the live design, with the root first.
+
+        Scopes are populated LAZILY: a node is a stub with allow_expand=True
+        until _ensure_children runs (on select/expand/visible-walk). Only the
+        handful of roots exist at build time; the graph is never materialized.
+        """
+        roots = [
+            s for s in self.design.scopes if _scope_parent(s.name) not in self._scopes
+        ]
         top = self._scopes.get(self.design.top)
+        self._index = -1
+        self._current_node = None
+        self._tree_widget.reset("design", None)
         root_node = self._tree_widget.root
         if top is not None:
             # the top module IS the tree root: no bare "design" line above it
-            label = f"{top.name}/"
-            root_node.label = self._styled_label(label, "module", bold=True)
-            root_node.data = {"kind": "scope", "scope": top, "label": label}
+            base_label = f"{top.name}/"
+            root_node.label = self._styled_label(
+                self._scope_row_label(base_label, top.name), "module", bold=True
+            )
+            root_node.data = {
+                "kind": "scope",
+                "scope": top,
+                "label": base_label,
+            }
             root_node.expand()
             # no expand event fires for the root, and the _visible() walk only
             # materializes below it: build the top scope's rows here
@@ -967,22 +1025,11 @@ class TrenApp(App[None]):
                 group.expand()
                 for scope in others:
                     self._add_scope_node(group, scope, kind="module")
-            # the cursor starts on the top-module row, so the source pane
-            # opens on the design top instead of an empty pane. Without a
-            # selection the first j "selects" row 0 - a move the eye cannot
-            # see, since the cursor was implicitly there all along
-            self._select(0)
         else:
             # no scope for the declared top: the neutral "design" line stays
             for scope in roots:
                 self._add_scope_node(root_node, scope, kind="module")
             root_node.expand()
-        self._render_panes()
-
-    # ---- tree construction ------------------------------------------------
-        # Scopes are populated LAZILY: a node is a stub with allow_expand=True
-        # until _ensure_children runs (on select/expand/visible-walk). Only the
-        # handful of roots exist at mount — the graph is never materialized.
 
     def _styled_label(
         self, text: str, kind: str, *, bold: bool = False
@@ -1048,10 +1095,16 @@ class TrenApp(App[None]):
         elif row_kind is None:
             row_kind = "module" if scope.module is None else "scope"
         return parent.add(
-            self._styled_label(base_label, row_kind, bold=True),
+            self._styled_label(
+                self._scope_row_label(base_label, scope.name), row_kind, bold=True
+            ),
             data={"kind": "scope", "scope": scope, "label": base_label},
             allow_expand=True,
         )
+
+    def _scope_row_label(self, base: str, scope_path: str) -> str:
+        """A scope row's text, with the cut marker when the path is cut."""
+        return base + ("✂" if scope_path in self._user_cut else "")
 
     def _ensure_children(self, node: Tree.Node) -> None:
         """Build a node's children idempotently (lazy populate on demand)."""
@@ -1147,6 +1200,21 @@ class TrenApp(App[None]):
                     yield from walk(child)
 
         return list(walk(self._tree().root))
+
+    def _selected_scope_path(self) -> str | None:
+        """The scope path the cursor sits in, or None for no selection.
+
+        An instance row belongs to the scope that contains it. Do not resolve
+        it through `_scope_data`, which answers with the module's own scope
+        for the ports pane (the fixture shape).
+        """
+        node = self._current_node
+        while node is not None and node.data is not None:
+            data = node.data
+            if data.get("kind") == "scope":
+                return data["scope"].name
+            node = node.parent
+        return None
 
     def _scope_data(self, node: Tree.Node | None) -> Scope | None:
         """Resolve the Scope a tree node *means* (its ports/rtl)."""
@@ -2555,14 +2623,19 @@ class TrenApp(App[None]):
         self._scroll_trace_into_view(len(lines))
         self._render_panes()
 
-    def _close_trace(self) -> None:
-        """escape: closes the split view and clears the trace state."""
+    def _close_trace(self, *, render: bool = True) -> None:
+        """escape: closes the split view and clears the trace state.
+
+        A design swap passes ``render=False`` and repaints once for the new
+        design instead of once for the old one.
+        """
         self._trace_open = False
         self._trace_root = None
         self._trace_cursor = None
         self._trace_index = 0
         self._trace_scroll = 0
-        self._render_panes()
+        if render:
+            self._render_panes()
 
     def _trace_view_rows(self) -> int:
         """Trace rows the trace pane shows.
@@ -2665,9 +2738,10 @@ class TrenApp(App[None]):
         node = self._find_scope_node(scope.name)
         if node is not None:
             base = node.data["label"] if node.data is not None else f"{scope.name}/"
-            label = base + ("✂" if scope.name in self._user_cut else "")
             node.label = self._styled_label(
-                label, self._node_kind(node), bold=True
+                self._scope_row_label(base, scope.name),
+                self._node_kind(node),
+                bold=True,
             )
         self._invalidate_trace_rows()
         self._render_panes()
