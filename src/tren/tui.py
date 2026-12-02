@@ -22,7 +22,7 @@ line numbers, y yank,
 / global search (modules, instances, ports, nets, files; enter
 commits, n/N walk the matches, ctrl+enter selects and closes),
 a add source files as one batch (enter adds a path, enter on an empty line or
-ctrl+enter rebuilds),
+ctrl+enter rebuilds), A pick source files with fzf and add them as one batch,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
 right/left = l/h; in the trace split right descends and left goes
@@ -78,6 +78,7 @@ from .ir import (
 )
 from .keys import SCREEN_KEYS, TRACE_KEYS, KeyDoc
 from .manifest import Manifest
+from .picker import PickerError, fzf_path, pick_sources
 from .search import SearchEntry, SearchIndex, build_search_index, filter_and_rank
 from .session import Project
 
@@ -124,6 +125,10 @@ Elaborator = Callable[[Manifest, list[str]], Design]
 # the candidate and returns True only when the candidate is now the live
 # design. Warnings follow the commitment, never a discarded candidate.
 Commit = Callable[[Manifest, Design], bool]
+
+# The source-file picker seam: a session root in, selected paths out. None
+# means the user aborted. The default runs fzf; a test injects a fake.
+Pick = Callable[[Path], list[Path] | None]
 
 # First row a window of `window` rows shows with `cursor` centred in it.
 # The finder materialises at most MAX_ROWS rows; committed, n/N walk the
@@ -743,14 +748,17 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
     or Ctrl+Enter commits the batch and closes the modal; escape closes it
     without a change. The empty-line commit is the terminal-safe path: a
     terminal that cannot encode Ctrl+Enter sends it as Enter, so the Input
-    adds the path and the next Enter applies the batch. Only an existing
-    ``.sv`` or ``.v`` file is accepted. A path resolves from the session
-    root, and ``~`` is accepted. The error under the input names the reason a
-    path was rejected, so the user can correct it without guessing.
+    adds the path and the next Enter applies the batch. Ctrl+F opens the fzf
+    picker and appends the selected paths to the same pending list, so one
+    commit rebuilds once. Only an existing ``.sv`` or ``.v`` file is
+    accepted. A path resolves from the session root, and ``~`` is accepted.
+    The error under the input names the reason a path was rejected, so the
+    user can correct it without guessing.
     """
 
     BINDINGS = [
         Binding("ctrl+enter", "commit", "add batch", show=False),
+        Binding("ctrl+f", "pick_fzf", "fzf", show=False),
         Binding("escape", "dismiss", "close", show=False),
     ]
 
@@ -769,8 +777,9 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
             yield Label("", id="add-error")
             yield Static("", id="add-pending")
             yield Label(
-                "enter: add the path; enter on an empty line or ctrl+enter: "
-                "commit the batch; escape: close",
+                "enter: add the path; ctrl+f: pick files with fzf; "
+                "enter on an empty line or ctrl+enter: commit the batch; "
+                "escape: close",
                 id="add-hint",
             )
         yield Footer()
@@ -857,6 +866,52 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
             return
         self.dismiss(list(self.pending))
 
+    def action_pick_fzf(self) -> None:
+        """Ctrl+F: pick files with fzf and append them to the pending batch.
+
+        fzf is optional. Without it the input still works, so the modal says
+        why and stays open. Picked paths join paths already typed, and one
+        commit re-elaborates once. An abort or an empty pick leaves the
+        batch as it was.
+        """
+        app = self._app  # type: ignore[attr-defined]
+        if fzf_path() is None:
+            app.notify(
+                "fzf not found; type paths instead",
+                title="picker unavailable",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+            return
+        try:
+            paths = app._pick_sources(self.root)
+        except PickerError as exc:
+            app.notify(
+                str(exc),
+                title="picker failed",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return
+        if paths is None:
+            return
+        if not paths:
+            app.notify(
+                f"no .sv or .v files under {self.root}",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        for path in paths:
+            if path not in self.pending:
+                self.pending.append(path)
+        self._error("")
+        self._render_pending()
+        self.inputwidget.focus()
+
 
 class TrenApp(App[None]):
     TITLE = "tren (textual)"
@@ -893,6 +948,7 @@ class TrenApp(App[None]):
         Binding("ctrl+u", "go_up_level", "up level", priority=True),
         Binding("/", "open_search", "search", priority=True),
         Binding("a", "add_sources", "add sources", priority=True),
+        Binding("A", "add_sources_fzf", "pick sources", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
         Binding("d", "trace_drivers", "drivers", priority=True),
@@ -1051,6 +1107,8 @@ class TrenApp(App[None]):
         self.elaborator: Elaborator = (
             self._elaborate_default if elaborator is None else elaborator
         )
+        # A uses fzf by default; a Pilot drive injects a picker.
+        self.picker: Pick = self._default_picker
 
     # ---- live elaboration (a full rebuild off the UI thread) --------------
 
@@ -3156,12 +3214,11 @@ class TrenApp(App[None]):
             return
         self.push_screen(SearchScreen())
 
-    def action_add_sources(self) -> None:
-        """a: type source paths into one batch, then re-elaborate once.
+    def _addable_project(self) -> Project | None:
+        """The project an add action can change; notify when it cannot start.
 
-        The batch is merged into the live manifest and rebuilt in the same
-        worker as every other live elaboration. A design-only app has no
-        manifest to merge into, so it refuses with a message instead.
+        A rebuild in flight owns the design and the manifest, so a second
+        one would race it. A design-only app has no manifest to merge into.
         """
         if self.elaborating is not None:
             self.notify(
@@ -3170,21 +3227,100 @@ class TrenApp(App[None]):
                 timeout=4,
                 markup=False,
             )
-            return
+            return None
         if self._add is not None:
             self.bell()
-            return
-        if self.project is None:
+            return None
+        project = self.project
+        if project is None:
             self.notify(
                 "no manifest for this design; cannot add sources",
                 severity="warning",
                 timeout=6,
                 markup=False,
             )
+            return None
+        return project
+
+    def action_add_sources(self) -> None:
+        """a: type source paths into one batch, then re-elaborate once.
+
+        The batch is merged into the live manifest and rebuilt in the same
+        worker as every other live elaboration.
+        """
+        project = self._addable_project()
+        if project is None:
             return
         self.push_screen(
-            AddSourcesScreen(self.project.root), self._add_sources_chosen
+            AddSourcesScreen(project.root), self._add_sources_chosen
         )
+
+    def action_add_sources_fzf(self) -> None:
+        """A: pick source files with fzf, then add them as one batch.
+
+        fzf is optional. Without it the action falls back to the typed ``a``
+        input and says why. The picker returns None when the user aborts.
+        """
+        project = self._addable_project()
+        if project is None:
+            return
+        if fzf_path() is None:
+            self.notify(
+                "fzf not found; type paths with a instead",
+                title="picker unavailable",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+            self.push_screen(
+                AddSourcesScreen(project.root), self._add_sources_chosen
+            )
+            return
+        try:
+            paths = self._pick_sources(project.root)
+        except PickerError as exc:
+            self.notify(
+                f"{exc}; use a to type paths",
+                title="picker failed",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return
+        if paths is None:
+            return
+        if not paths:
+            self.notify(
+                f"no .sv or .v files under {project.root}",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        self._add_sources_chosen(paths)
+
+    def _default_picker(self, root: Path) -> list[Path] | None:
+        """Run fzf over the session root and skip the session cache."""
+        project = self.project
+        skip: tuple[Path, ...] = ()
+        if project is not None:
+            cache = project.cache
+            skip = (cache if cache.is_absolute() else Path.cwd() / cache,)
+        return pick_sources(root, skip=skip)
+
+    def _pick_sources(self, root: Path) -> list[Path] | None:
+        """Run the picker over root, restoring the terminal for real fzf.
+
+        fzf needs the terminal that textual is using, so the app suspends
+        while it runs. A Pilot driver cannot suspend; its test injects a
+        picker that returns the selection directly.
+        """
+        driver = getattr(self, "_driver", None)
+        can_suspend = driver is not None and getattr(driver, "can_suspend", False)
+        if not can_suspend:
+            return self.picker(root)
+        with self.suspend():
+            return self.picker(root)
 
     def _add_sources_chosen(self, paths: list[Path] | None) -> None:
         """Commit one batch of added source files and rebuild once."""

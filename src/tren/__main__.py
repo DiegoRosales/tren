@@ -152,6 +152,13 @@ def _slang_lines() -> list[str]:
     return _tool_lines("slang", "--version")
 
 
+def _fzf_line() -> list[str]:
+    """The fzf line. fzf is optional, so a missing fzf is not a warning."""
+    if shutil.which("fzf") is None:
+        return ["fzf: not found (optional, the A picker falls back to a)"]
+    return _tool_lines("fzf", "--version")
+
+
 def _version_line(sha: str | None) -> str:
     details = [f"Python {platform.python_version()}"]
     if sha:
@@ -185,6 +192,7 @@ def _version_debug() -> str:
     lines.append(f"rich: {_installed_version('rich')}")
     lines.extend(_tool_lines("yosys", "-V"))
     lines.extend(_slang_lines())
+    lines.extend(_fzf_line())
 
     from .config import discover_files
 

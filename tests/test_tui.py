@@ -39,6 +39,7 @@ from tren.ir import (
     Scope,
 )
 from tren.manifest import Manifest  # noqa: E402
+from tren.picker import PickerError  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
     SearchScreen,
@@ -1120,6 +1121,384 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(
                 "no manifest for this design",
                 " ".join(message for message, _ in notes),
+            )
+
+    async def test_ctrl_f_appends_picked_files_to_the_pending_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            (root / "b.v").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.elaborator = fake
+            picked: list[Path] = []
+
+            def picker(path: Path) -> list[Path] | None:
+                picked.append(path)
+                return [(root / "a.sv").resolve(), (root / "b.v").resolve()]
+
+            app.picker = picker
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("a")
+                    await pilot.pause()
+                    modal = app.screen
+                    assert isinstance(modal, AddSourcesScreen)
+                    await pilot.press(*"a.sv")
+                    await pilot.press("enter")
+                    await pilot.pause()
+
+                    await pilot.press("ctrl+f")
+                    await pilot.pause()
+
+                    self.assertIs(app.screen, modal)
+                    self.assertEqual(
+                        modal.pending,
+                        [(root / "a.sv").resolve(), (root / "b.v").resolve()],
+                    )
+                    self.assertIs(app.focused, modal.inputwidget)
+                    self.assertIn(
+                        "2 file(s) pending", str(modal.pendinglabel.content)
+                    )
+
+                    await pilot.press("ctrl+enter")
+                    await _wait_for(
+                        pilot,
+                        lambda: app.elaborating is None
+                        and app.screen is not modal,
+                    )
+
+            self.assertEqual(picked, [root])
+            self.assertEqual(len(calls), 1, "one rebuild for the batch")
+            self.assertEqual(calls[0].sources, ("top.sv", "a.sv", "b.v"))
+            self.assertIs(app.design, new)
+
+    async def test_ctrl_f_without_fzf_keeps_the_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            picked: list[Path] = []
+
+            def picker(path: Path) -> list[Path] | None:
+                picked.append(path)
+                return None
+
+            app.picker = picker
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch("tren.tui.fzf_path", return_value=None):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("a")
+                    await pilot.pause()
+                    await pilot.press("ctrl+f")
+                    await pilot.pause()
+
+                    modal = app.screen
+                    assert isinstance(modal, AddSourcesScreen)
+                    self.assertIs(app.focused, modal.inputwidget)
+
+            self.assertEqual(picked, [])
+            self.assertIn(
+                "fzf not found", " ".join(message for message, _ in notes)
+            )
+
+    async def test_ctrl_f_reports_a_picker_failure_and_keeps_the_batch(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+
+            def picker(path: Path) -> list[Path] | None:
+                raise PickerError("fzf failed: boom")
+
+            app.picker = picker
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("a")
+                    await pilot.pause()
+                    modal = app.screen
+                    assert isinstance(modal, AddSourcesScreen)
+                    await pilot.press(*"a.sv")
+                    await pilot.press("enter")
+                    await pilot.pause()
+
+                    await pilot.press("ctrl+f")
+                    await pilot.pause()
+
+                    self.assertIs(app.screen, modal)
+                    self.assertEqual(modal.pending, [(root / "a.sv").resolve()])
+
+            self.assertTrue(
+                any(
+                    "fzf failed: boom" in message
+                    and kwargs.get("severity") == "error"
+                    for message, kwargs in notes
+                ),
+                notes,
+            )
+
+    async def test_ctrl_f_with_no_candidates_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.picker = lambda path: []
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("a")
+                    await pilot.pause()
+                    await pilot.press("ctrl+f")
+                    await pilot.pause()
+
+                    self.assertIsInstance(app.screen, AddSourcesScreen)
+
+            self.assertIn(
+                "no .sv or .v files under",
+                " ".join(message for message, _ in notes),
+            )
+
+
+class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
+    """A: pick one batch with fzf (injected), then one worker rebuild."""
+
+    async def test_A_picks_a_batch_and_elaborates_once(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            (root / "b.v").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            manifest = Manifest(
+                sources=("top.sv",), top="top", name="memory"
+            )
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app = TrenApp(
+                old, root=root, settings=Config(), manifest=manifest
+            )
+            app.elaborator = fake
+            picked: list[Path] = []
+
+            def picker(path: Path) -> list[Path] | None:
+                picked.append(path)
+                return [(root / "a.sv").resolve(), (root / "b.v").resolve()]
+
+            app.picker = picker
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("A")
+                    await _wait_for(
+                        pilot,
+                        lambda: app.elaborating is None and app.design is new,
+                    )
+
+            self.assertEqual(picked, [root])
+            self.assertEqual(len(calls), 1, "one rebuild for the batch")
+            candidate = calls[0]
+            self.assertEqual(
+                candidate.sources, ("top.sv", "a.sv", "b.v")
+            )
+            self.assertEqual(candidate.top, "top")
+            self.assertEqual(candidate.name, "memory")
+            self.assertIs(app.design, new)
+            assert app.project is not None
+            self.assertIs(app.project.manifest, candidate)
+            self.assertTrue(
+                any(
+                    "resolved 1 unresolved scope(s)" in message
+                    for message, _ in notes
+                ),
+                notes,
+            )
+
+    async def test_escape_keeps_the_design_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old = _add_design(resolved=False)
+            manifest = Manifest(sources=("top.sv",), top="top")
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return _add_design(resolved=True)
+
+            app = TrenApp(
+                old, root=root, settings=Config(), manifest=manifest
+            )
+            app.elaborator = fake
+            app.picker = lambda path: None
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("A")
+                    await pilot.pause()
+                    self.assertNotIsInstance(app.screen, AddSourcesScreen)
+
+            self.assertEqual(calls, [])
+            self.assertIs(app.design, old)
+            assert app.project is not None
+            self.assertIs(app.project.manifest, manifest)
+
+    async def test_missing_fzf_falls_back_to_the_typed_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch("tren.tui.fzf_path", return_value=None):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("A")
+                    await pilot.pause()
+
+                    self.assertIsInstance(app.screen, AddSourcesScreen)
+                    self.assertIsNotNone(app._add)
+                    self.assertIn(
+                        "fzf not found",
+                        " ".join(message for message, _ in notes),
+                    )
+
+    async def test_no_source_files_under_root_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old = _add_design(resolved=False)
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.picker = lambda path: []
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("A")
+                    await pilot.pause()
+
+            self.assertIs(app.design, old)
+            self.assertIn(
+                "no .sv or .v files under",
+                " ".join(message for message, _ in notes),
+            )
+
+    async def test_a_picker_failure_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old = _add_design(resolved=False)
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+
+            def picker(path: Path) -> list[Path] | None:
+                raise PickerError("fzf failed: boom")
+
+            app.picker = picker
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("A")
+                    await pilot.pause()
+
+            self.assertIs(app.design, old)
+            self.assertTrue(
+                any(
+                    "fzf failed: boom" in message
+                    and kwargs.get("severity") == "error"
+                    for message, kwargs in notes
+                ),
+                notes,
             )
 
 

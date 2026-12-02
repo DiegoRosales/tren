@@ -45,7 +45,7 @@ from pathlib import Path
 from .manifest import Manifest
 from .vivado import find_project_xpr, parse_vivado, to_manifest_layout
 
-_SOURCE_SUFFIXES = (".sv", ".v")
+SOURCE_SUFFIXES = (".sv", ".v")
 _FORMATS = ("auto", "f", "vivado")
 _PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
 _DEFINE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
@@ -347,7 +347,7 @@ def resolve_source(path: str | Path, *, root: str | Path | None = None) -> Path:
         raise ValueError(f"missing source file: {path}")
     if not candidate.is_file():
         raise ValueError(f"source that is not a file: {path}")
-    if candidate.suffix not in _SOURCE_SUFFIXES:
+    if candidate.suffix not in SOURCE_SUFFIXES:
         raise ValueError(f"unsupported source file: {path}")
     return candidate
 
@@ -468,7 +468,7 @@ def import_manifest(
             anchor = filelists[0].parent
         else:
             sources = sorted(
-                str(p) for p in target.rglob("*") if p.suffix in _SOURCE_SUFFIXES
+                str(p) for p in target.rglob("*") if p.suffix in SOURCE_SUFFIXES
             )
             incdirs = []
             file_defines = []

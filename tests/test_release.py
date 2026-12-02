@@ -115,6 +115,22 @@ class VersionTests(unittest.TestCase):
             ],
         )
 
+    def test_fzf_line_reports_the_optional_tool(self) -> None:
+        result = mock.Mock(stdout="0.74.5 (d1a4d4c)\n", stderr="")
+        with mock.patch(
+            "tren.__main__.shutil.which", return_value="/bin/fzf"
+        ), mock.patch("tren.__main__.subprocess.run", return_value=result):
+            self.assertEqual(
+                cli._fzf_line(), ["fzf: 0.74.5 (/bin/fzf)"]
+            )
+
+    def test_fzf_line_is_not_a_warning_when_missing(self) -> None:
+        with mock.patch("tren.__main__.shutil.which", return_value=None):
+            lines = cli._fzf_line()
+        self.assertEqual(
+            lines, ["fzf: not found (optional, the A picker falls back to a)"]
+        )
+
     def test_version_debug_reports_environment(self) -> None:
         out = io.StringIO()
         with mock.patch("tren.__main__._source_root", return_value=None):
@@ -127,6 +143,9 @@ class VersionTests(unittest.TestCase):
                 ), mock.patch(
                     "tren.__main__._slang_lines",
                     return_value=["slang: slang version test (/bin/slang)"],
+                ), mock.patch(
+                    "tren.__main__._fzf_line",
+                    return_value=["fzf: 0.74.5 (/bin/fzf)"],
                 ):
                     with redirect_stdout(out):
                         code = cli.main(["--version-debug"])
@@ -146,6 +165,7 @@ class VersionTests(unittest.TestCase):
         self.assertIn("rich: test-1.0", text)
         self.assertIn("yosys: Yosys test (/bin/yosys)", text)
         self.assertIn("slang: slang version test (/bin/slang)", text)
+        self.assertIn("fzf: 0.74.5 (/bin/fzf)", text)
         self.assertIn("config:", text)
         self.assertIn("  system: ", text)
         self.assertIn("  user: ", text)

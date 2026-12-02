@@ -69,6 +69,10 @@ def _vers_rg(line: str) -> str:
     return line.split()[1]  # "ripgrep 15.2.0"
 
 
+def _vers_fzf(line: str) -> str:
+    return line.split()[0]  # "0.74.5 (refs/tags/v0.74.5)"
+
+
 def _vers_tmux(line: str) -> str:
     return line.split()[-1]  # "tmux 3.7c"
 
@@ -86,6 +90,7 @@ TOOLS: tuple[tuple[str, list[str], str, object], ...] = (
     ("make", ["--version"], "runs the Makefile targets inside the dev shell", _vers_make),
     ("jq", ["--version"], "dev-shell JSON inspection", _vers_jq),
     ("rg", ["--version"], "dev-shell search", _vers_rg),
+    ("fzf", ["--version"], "optional fzf picker: select source files in one batch", _vers_fzf),
     ("tmux", ["-V"], "real-terminal OSC 52 and pane-cue verification", _vers_tmux),
     ("python3", ["--version"], "the Python interpreter TREN runs on", _vers_python),
 )

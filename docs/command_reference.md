@@ -35,6 +35,7 @@ Use these options as the first argument. They do not open the TUI.
 It prints a warning when either tool is missing, and when `slang` is not the
 SystemVerilog compiler (for example the Shader Slang program that kitty puts
 on `PATH`). Elaboration prints the same warning before it runs a backend.
+The line also reports fzf, which is optional; a missing fzf is not a warning.
 
 `--version-debug` does not read the configuration files. Use `--debug-config`
 for the values. See [Configuration](configuration.md) for the configuration

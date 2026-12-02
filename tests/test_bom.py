@@ -24,6 +24,7 @@ if str(TOOLS) not in sys.path:
 from bom import (  # type: ignore   # tools/ is not a package
     _pinned_targets,
     _vers_cargo,
+    _vers_fzf,
     _vers_jq,
     _vers_make,
     _vers_python,
@@ -64,6 +65,9 @@ class VersionExtractorTests(unittest.TestCase):
 
     def test_ripgrep(self) -> None:
         self.assertEqual(_vers_rg("ripgrep 15.2.0\n  -S --smart-case ..."), "15.2.0")
+
+    def test_fzf(self) -> None:
+        self.assertEqual(_vers_fzf("0.72.0 (d1a1c9e)"), "0.72.0")
 
     def test_tmux(self) -> None:
         self.assertEqual(_vers_tmux("tmux 3.7c"), "3.7c")

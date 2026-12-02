@@ -34,10 +34,15 @@ TREN needs Python 3.11 or newer, plus these tools on `PATH`:
 |---|---|---|
 | `yosys` | 0.70 | <https://github.com/YosysHQ/yosys> |
 | `slang` | 12.0 | <https://github.com/MikePopoloski/slang> |
+| `fzf` | 0.74.5 | <https://github.com/junegunn/fzf> (optional, for the fzf picker) |
 
 Install the tools with your system package manager or build them from their
 source repositories. The Nix flake provides a development shell with the
 required versions.
+
+The `A` key uses `fzf` to select source files in one batch. Without `fzf`,
+`A` opens the typed `a` input instead. Inside the `a` input, `ctrl+f` opens
+the same picker and adds the selected files to the pending batch.
 
 For a local checkout, run the example from the repository root:
 
@@ -162,7 +167,8 @@ pane.
 | `enter` | show the selection in the centre RTL pane with context - tree, the highlighted module; I/O, the selected port's declaration |
 | `ctrl+u` | tree: step up one level, current scope first - a port/net leaf jumps to its own module, a module row to its parent |
 | `/` | open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump) |
-| `a` | add source files as one batch: type a path and press enter to add it, then ctrl+enter (or enter on an empty line) to re-elaborate once |
+| `a` | add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once |
+| `A` | pick source files with fzf and add them as one batch (tab adds a file, enter applies; without fzf, opens the a input) |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |
 | `d` `L` | trace drivers / loads of the selected signal (opens the trace split; in the trace pane, switch direction) |
