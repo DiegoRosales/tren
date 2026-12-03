@@ -1,0 +1,16 @@
+# TREN design file. Reopen with: tren open design.tren.toml
+name = "param_top"
+top = "param_top"
+frontend = "auto"
+sources = ["param_top.sv"]
+incdirs = ["."]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
+
+[params]
+"WIDTH" = "16"

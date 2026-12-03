@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.cache import IrCache  # noqa: E402
+from tren.designfile import is_design_file, load_manifest  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
 from tren.importer import import_manifest  # noqa: E402
 
@@ -72,10 +73,13 @@ class DocumentationLinkTests(unittest.TestCase):
             if "`tren open" not in line:
                 continue
             with self.subTest(line=line):
-                if "docs/examples/vivado" in line:
+                if "docs/examples/vivado" in line or ".tren.toml" in line:
                     self.assertNotIn("--top", line)
                 else:
                     self.assertIn("--top", line)
+
+    def test_the_examples_use_design_files(self) -> None:
+        self.assertEqual(sorted(EXAMPLES.rglob("*.f")), [])
 
     def test_the_new_documentation_is_ascii(self) -> None:
         paths = [
@@ -87,7 +91,7 @@ class DocumentationLinkTests(unittest.TestCase):
         ]
         paths.extend(EXAMPLES.rglob("*.sv"))
         paths.extend(EXAMPLES.rglob("*.svh"))
-        paths.extend(EXAMPLES.rglob("*.f"))
+        paths.extend(EXAMPLES.rglob("*.tren.toml"))
         paths.extend(EXAMPLES.rglob("*.xpr"))
         for path in paths:
             with self.subTest(path=path.relative_to(ROOT)):
@@ -110,7 +114,10 @@ class ExampleElaborationTests(unittest.TestCase):
         self.addCleanup(self.td.cleanup)
 
     def _design(self, target: Path, top: str | None = None):
-        manifest = import_manifest(target, root=ROOT, top=top)
+        if is_design_file(target):
+            manifest = load_manifest(target, root=ROOT)
+        else:
+            manifest = import_manifest(target, root=ROOT, top=top)
         cache = IrCache(Path(self.td.name) / "cache", root=ROOT)
         return manifest, elaborate(manifest, ROOT, cache=cache)
 
@@ -139,7 +146,7 @@ class ExampleElaborationTests(unittest.TestCase):
 
     def test_multi_directory_example(self) -> None:
         manifest, design = self._design(
-            EXAMPLES / "multi-dir" / "design.f", "alu_top"
+            EXAMPLES / "multi-dir" / "design.tren.toml"
         )
         self.assertEqual(
             manifest.sources,
@@ -160,7 +167,7 @@ class ExampleElaborationTests(unittest.TestCase):
 
     def test_parameter_example(self) -> None:
         manifest, design = self._design(
-            EXAMPLES / "parameter" / "design.f", "param_top"
+            EXAMPLES / "parameter" / "design.tren.toml"
         )
         self.assertEqual(
             manifest.sources, ("docs/examples/parameter/param_top.sv",)
@@ -175,7 +182,7 @@ class ExampleElaborationTests(unittest.TestCase):
 
     def test_define_example(self) -> None:
         manifest, design = self._design(
-            EXAMPLES / "define" / "design.f", "define_top"
+            EXAMPLES / "define" / "design.tren.toml"
         )
         self.assertEqual(
             manifest.sources, ("docs/examples/define/define_top.sv",)
@@ -190,7 +197,7 @@ class ExampleElaborationTests(unittest.TestCase):
 
     def test_generate_example(self) -> None:
         manifest, design = self._design(
-            EXAMPLES / "generate" / "design.f", "generate_top"
+            EXAMPLES / "generate" / "design.tren.toml"
         )
         self.assertEqual(
             manifest.sources, ("docs/examples/generate/generate_top.sv",)

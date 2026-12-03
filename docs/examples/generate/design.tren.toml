@@ -1,0 +1,16 @@
+# TREN design file. Reopen with: tren open design.tren.toml
+name = "generate_top"
+top = "generate_top"
+frontend = "auto"
+sources = ["generate_top.sv"]
+incdirs = ["."]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
+
+[params]
+"LANES" = "4"

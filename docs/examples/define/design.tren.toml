@@ -1,0 +1,16 @@
+# TREN design file. Reopen with: tren open design.tren.toml
+name = "define_top"
+top = "define_top"
+frontend = "auto"
+sources = ["define_top.sv"]
+incdirs = ["."]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
+
+[defines]
+"TOPW" = "16"

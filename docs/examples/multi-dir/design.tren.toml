@@ -1,0 +1,20 @@
+# TREN design file. Reopen with: tren open design.tren.toml
+name = "alu_top"
+top = "alu_top"
+frontend = "auto"
+sources = [
+  "rtl/alu_top.sv",
+  "ip/alu.sv",
+]
+incdirs = [
+  "include",
+  "ip",
+  "rtl",
+]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
