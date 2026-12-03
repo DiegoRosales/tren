@@ -48,6 +48,7 @@ from tren.picker import PickerError  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
     DesignFileScreen,
+    ResolveKeepScreen,
     SearchScreen,
     TrenApp,
     TraceNode,
@@ -1320,6 +1321,752 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+def _blackbox_design() -> Design:
+    """A top with one ram instance whose module is marked `(* blackbox *)`."""
+    return Design(
+        top="top",
+        scopes=(
+            Scope(
+                name="top",
+                module="top",
+                instances=(
+                    Instance(
+                        name="u_ram",
+                        module="ram_model",
+                        blackbox=True,
+                    ),
+                ),
+            ),
+            Scope(
+                name="top.u_ram",
+                module="ram_model",
+                blackbox=True,
+                blackbox_attr=True,
+                ports=(Port(name="d", direction="in", width=8),),
+            ),
+        ),
+    )
+
+
+class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
+    """f: add the file that declares the selected unresolved scope."""
+
+    def _collect(self, app: TrenApp) -> list[tuple[str, dict]]:
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        return notes
+
+    async def test_f_commits_a_file_that_resolves_the_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ram_model.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+            calls: list[Manifest] = []
+            picked: list[Path] = []
+
+            def picker(path: Path) -> list[Path] | None:
+                picked.append(path)
+                return [(root / "ram_model.sv").resolve()]
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                warnings_out.append("candidate warning")
+                return new
+
+            app = TrenApp(old, root=root, settings=Config(), manifest=manifest)
+            app.picker = picker
+            app.elaborator = fake
+            notes = self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(
+                        pilot,
+                        lambda: app.elaborating is None and app.design is new,
+                    )
+
+                    self.assertEqual(picked, [root])
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(
+                        calls[0].sources, ("top.sv", "ram_model.sv")
+                    )
+                    assert app.project is not None
+                    self.assertIs(app.project.manifest, calls[0])
+                    self.assertIs(app.project.design, new)
+                    self.assertEqual(
+                        app._selected_scope_path(), "top.u_ram"
+                    )
+                    self.assertIsNone(app._resolve)
+                    self.assertEqual(app.last_warnings, ["candidate warning"])
+                    self.assertEqual(
+                        [
+                            message
+                            for message, kwargs in notes
+                            if kwargs.get("title") == "elaboration warning"
+                        ],
+                        ["candidate warning"],
+                    )
+                    self.assertTrue(
+                        any(
+                            message == "resolved ram_model"
+                            for message, _ in notes
+                        ),
+                        notes,
+                    )
+
+    async def test_a_file_that_does_not_resolve_asks_and_enter_keeps_it(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "other.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=False)
+            manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+            manifest_path = root / "manifest.json"
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                warnings_out.append("candidate warning")
+                return new
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+            )
+            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.elaborator = fake
+            app.last_warnings = ["live warning"]
+            notes = self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app._resolve is not None)
+
+                    modal = app.screen
+                    self.assertIsInstance(modal, ResolveKeepScreen)
+                    self.assertIs(app._resolve, modal)
+                    assert isinstance(modal, ResolveKeepScreen)
+                    message = str(
+                        modal.query_one("#resolve-message").content
+                    )
+                    self.assertIn(
+                        "ram_model is still unresolved", message
+                    )
+                    self.assertEqual(
+                        str(modal.query_one("#resolve-title").content),
+                        "Keep the added source file?",
+                    )
+                    self.assertIs(app.design, old)
+                    assert app.project is not None
+                    self.assertIs(app.project.manifest, manifest)
+                    self.assertEqual(app.last_warnings, ["live warning"])
+                    self.assertFalse(
+                        any(
+                            kwargs.get("title") == "elaboration warning"
+                            for _, kwargs in notes
+                        ),
+                        notes,
+                    )
+
+                    await pilot.press("enter")
+                    await _wait_for(pilot, lambda: app._resolve is None)
+
+                    self.assertEqual(len(calls), 1)
+                    self.assertIs(app.design, new)
+                    self.assertIs(app.project.manifest, calls[0])
+                    self.assertEqual(app.last_warnings, ["candidate warning"])
+                    self.assertEqual(
+                        [
+                            message
+                            for message, kwargs in notes
+                            if kwargs.get("title") == "elaboration warning"
+                        ],
+                        ["candidate warning"],
+                    )
+                    written = Manifest.read(manifest_path)
+                    self.assertEqual(
+                        written.sources, ("top.sv", "other.sv")
+                    )
+                    self.assertTrue(
+                        any(
+                            "kept" in message
+                            and "ram_model is still unresolved" in message
+                            for message, _ in notes
+                        ),
+                        notes,
+                    )
+
+    async def test_the_keep_question_uses_the_plural_for_several_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            (root / "b.v").write_text("")
+            old = _add_design(resolved=False)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                return _add_design(resolved=False)
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(
+                    sources=("top.sv",), top="top", name="memory"
+                ),
+            )
+            app.picker = lambda path: [
+                (root / "a.sv").resolve(),
+                (root / "b.v").resolve(),
+            ]
+            app.elaborator = fake
+            self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app._resolve is not None)
+                    modal = app.screen
+                    assert isinstance(modal, ResolveKeepScreen)
+                    self.assertEqual(
+                        str(modal.query_one("#resolve-title").content),
+                        "Keep the added source files?",
+                    )
+                    hint = str(modal.query_one("#resolve-hint").content)
+                    self.assertIn("keep the files", hint)
+                    self.assertIn("discard the files", hint)
+                    self.assertIs(app.design, old)
+
+                    await pilot.press("escape")
+                    await _wait_for(pilot, lambda: app._resolve is None)
+
+    async def test_escape_discards_the_file_and_restores_the_design(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "other.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=False)
+            manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+            design_path = root / "memory.tren.toml"
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                warnings_out.append("candidate warning")
+                return new
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                design_path=design_path,
+            )
+            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.elaborator = fake
+            app.last_warnings = ["live warning"]
+            notes = self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app._resolve is not None)
+                    self.assertIs(app.design, old)
+                    self.assertEqual(app.last_warnings, ["live warning"])
+                    self.assertEqual(notes, [])
+
+                    await pilot.press("escape")
+                    await _wait_for(pilot, lambda: app._resolve is None)
+
+                    self.assertIs(app.design, old)
+                    assert app.project is not None
+                    self.assertIs(app.project.manifest, manifest)
+                    self.assertEqual(app.last_warnings, ["live warning"])
+                    self.assertFalse(design_path.exists())
+                    self.assertEqual(len(calls), 1)
+                    self.assertFalse(
+                        any(
+                            kwargs.get("title") == "elaboration warning"
+                            for _, kwargs in notes
+                        ),
+                        notes,
+                    )
+                    self.assertTrue(
+                        any(
+                            "discarded" in message
+                            and "design unchanged" in message
+                            for message, _ in notes
+                        ),
+                        notes,
+                    )
+
+    async def test_warnings_follow_the_keep_or_discard_decision(self) -> None:
+        """Keep publishes the warning; discard leaves it and the live state."""
+
+        async def run(
+            decision: str,
+        ) -> tuple[TrenApp, list[tuple[str, dict]], Design]:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "other.sv").write_text("")
+                old = _add_design(resolved=False)
+                new = _add_design(resolved=False)
+
+                def fake(
+                    candidate: Manifest, warnings_out: list[str]
+                ) -> Design:
+                    warnings_out.append("candidate warning")
+                    return new
+
+                app = TrenApp(
+                    old,
+                    root=root,
+                    settings=Config(),
+                    manifest=Manifest(
+                        sources=("top.sv",), top="top", name="memory"
+                    ),
+                )
+                app.picker = lambda path: [(root / "other.sv").resolve()]
+                app.elaborator = fake
+                app.last_warnings = ["live warning"]
+                notes = self._collect(app)
+                with mock.patch(
+                    "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+                ):
+                    async with app.run_test(size=(100, 30)) as pilot:
+                        await pilot.pause()
+                        self.assertTrue(app._select_path("top.u_ram"))
+                        await pilot.pause()
+                        await pilot.press("f")
+                        await _wait_for(
+                            pilot, lambda: app._resolve is not None
+                        )
+                        await pilot.press(decision)
+                        await _wait_for(
+                            pilot, lambda: app._resolve is None
+                        )
+            return app, notes, old
+
+        app, notes, _ = await run("enter")
+        self.assertEqual(app.last_warnings, ["candidate warning"])
+        self.assertEqual(
+            [
+                message
+                for message, kwargs in notes
+                if kwargs.get("title") == "elaboration warning"
+            ],
+            ["candidate warning"],
+        )
+
+        app, notes, old = await run("escape")
+        self.assertEqual(app.last_warnings, ["live warning"])
+        self.assertFalse(
+            any(
+                kwargs.get("title") == "elaboration warning"
+                for _, kwargs in notes
+            ),
+            notes,
+        )
+        self.assertIs(app.design, old)
+
+    async def test_f_refuses_a_resolved_scope(self) -> None:
+        app = TrenApp(
+            _add_design(resolved=True),
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            await pilot.press("f")
+            await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "f resolves only an unresolved scope",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_f_refuses_a_user_cut(self) -> None:
+        app = TrenApp(
+            _add_design(resolved=False),
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        app._user_cut.add("top.u_ram")
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            await pilot.press("f")
+            await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "f does not resolve a user cut",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_f_refuses_a_declared_black_box(self) -> None:
+        app = TrenApp(
+            _blackbox_design(),
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            await pilot.press("f")
+            await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "f does not resolve a black box",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_f_needs_a_selection(self) -> None:
+        design = Design(
+            top="missing",
+            scopes=(Scope(name="root", module="root"),),
+        )
+        app = TrenApp(
+            design,
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertIsNone(app._current_node)
+            await pilot.press("f")
+            await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "f needs a selected unresolved scope",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_a_picker_abort_leaves_the_design_alone(self) -> None:
+        old = _add_design(resolved=False)
+        manifest = Manifest(sources=("top.sv",))
+        calls: list[Manifest] = []
+
+        def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(candidate)
+            return _add_design(resolved=False)
+
+        app = TrenApp(
+            old, root=Path("/project"), settings=Config(), manifest=manifest
+        )
+        app.picker = lambda path: None
+        app.elaborator = fake
+        notes = self._collect(app)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("f")
+                await pilot.pause()
+
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, manifest)
+                self.assertIsNone(app._resolve)
+
+        self.assertEqual(calls, [])
+        self.assertEqual(notes, [])
+
+    async def test_a_picker_error_is_reported_and_keeps_the_design(self) -> None:
+        old = _add_design(resolved=False)
+        manifest = Manifest(sources=("top.sv",))
+        app = TrenApp(
+            old, root=Path("/project"), settings=Config(), manifest=manifest
+        )
+
+        def picker(path: Path) -> list[Path] | None:
+            raise PickerError("fzf failed: boom")
+
+        app.picker = picker
+        notes = self._collect(app)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("f")
+                await pilot.pause()
+
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, manifest)
+
+        self.assertTrue(
+            any(
+                "fzf failed: boom" in message
+                and kwargs.get("severity") == "error"
+                for message, kwargs in notes
+            ),
+            notes,
+        )
+
+    async def test_f_without_fzf_points_at_a(self) -> None:
+        app = TrenApp(
+            _add_design(resolved=False),
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        with mock.patch("tren.tui.fzf_path", return_value=None):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("f")
+                await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "fzf not found; use a to add the file",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_f_refuses_while_elaborating(self) -> None:
+        app = TrenApp(
+            _add_design(resolved=False),
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        app.elaborating = "other"
+        picked: list[Path] = []
+        app.picker = lambda path: picked.append(path)
+        notes = self._collect(app)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            await pilot.press("f")
+            await pilot.pause()
+
+        self.assertEqual(picked, [])
+        self.assertIn(
+            "elaborating other",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_f_refuses_while_the_keep_question_is_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "other.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=False)
+            calls: list[Manifest] = []
+            picked: list[Path] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            def picker(path: Path) -> list[Path] | None:
+                picked.append(path)
+                return [(root / "other.sv").resolve()]
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.picker = picker
+            app.elaborator = fake
+            notes = self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app._resolve is not None)
+
+                    await pilot.press("f")
+                    await pilot.pause()
+
+                    self.assertEqual(len(picked), 1)
+                    self.assertEqual(len(calls), 1)
+                    self.assertIsNotNone(app._resolve)
+
+                    await pilot.press("escape")
+                    await _wait_for(pilot, lambda: app._resolve is None)
+
+    async def test_ctrl_c_reaches_the_system_quit_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "other.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=False)
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.elaborator = fake
+            hints: list[bool] = []
+            app.action_help_quit = lambda: hints.append(True)
+            self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app._resolve is not None)
+                    modal = app.screen
+
+                    await pilot.press("ctrl+c")
+                    await pilot.pause()
+
+                    self.assertEqual(hints, [True])
+                    self.assertIs(app.screen, modal)
+                    self.assertIsNotNone(app._resolve)
+
+                    await pilot.press("escape")
+                    await _wait_for(pilot, lambda: app._resolve is None)
+
+    async def test_a_backend_failure_keeps_the_live_design(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old = _add_design(resolved=False)
+            manifest = Manifest(sources=("top.sv",))
+            (root / "other.sv").write_text("")
+            error_log = root / "tren_error.log"
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                warnings_out.append("kept warning")
+                raise subprocess.CalledProcessError(
+                    1,
+                    ["yosys", "-p", "read_verilog top.sv"],
+                    stderr="parse error",
+                )
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                error_log=error_log,
+            )
+            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.elaborator = fake
+            app.last_warnings = ["live warning"]
+            notes = self._collect(app)
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(app._select_path("top.u_ram"))
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(pilot, lambda: app.elaborating is None)
+
+                    self.assertIs(app.design, old)
+                    assert app.project is not None
+                    self.assertIs(app.project.manifest, manifest)
+                    self.assertEqual(app.last_warnings, ["live warning"])
+                    self.assertIsNone(app._resolve)
+
+            self.assertTrue(
+                any(
+                    "yosys failed (exit 1)" in message
+                    and kwargs.get("severity") == "error"
+                    for message, kwargs in notes
+                ),
+                notes,
+            )
+
+
 class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
     """w: write the live design as a .tren.toml file that tren open reopens."""
 
@@ -2026,6 +2773,101 @@ endmodule
             self.assertEqual(warnings, [])
 
 
+@unittest.skipUnless(
+    shutil.which("yosys") and shutil.which("slang-hier") and shutil.which("slang"),
+    "requires the nix dev shell (yosys/slang on PATH)",
+)
+class ResolveActionAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    """The f action resolves an unresolved scope with the real backends."""
+
+    async def test_f_resolves_the_selected_stub_scope(self) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        source = repo / "docs" / "examples" / "unresolved-module" / "memory_top.sv"
+        ram_model = """\
+module ram_model
+  (input logic clk,
+   input logic [7:0] address,
+   input logic [31:0] write_data,
+   output logic [31:0] read_data);
+  assign read_data = write_data;
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copy(source, root / "memory_top.sv")
+            (root / "ram_model.sv").write_text(ram_model)
+            manifest = import_sources(
+                [str(root / "memory_top.sv")], root=root, top="memory_top"
+            )
+            initial = elaborate(manifest, root)
+            before = initial.scope("memory_top.u_memory")
+            assert before is not None
+            self.assertTrue(before.unresolved)
+            app = TrenApp(
+                initial,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                cache=root / "cache",
+            )
+            app.picker = lambda path: [(root / "ram_model.sv").resolve()]
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            with mock.patch(
+                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    self.assertTrue(
+                        app._select_path("memory_top.u_memory")
+                    )
+                    await pilot.pause()
+                    await pilot.press("f")
+                    await _wait_for(
+                        pilot,
+                        lambda: app.elaborating is None
+                        and app.design is not initial,
+                    )
+
+                    after = app.design.scope("memory_top.u_memory")
+                    assert after is not None
+                    self.assertFalse(after.unresolved)
+                    self.assertEqual(
+                        {
+                            port.name: port.direction
+                            for port in after.ports
+                        },
+                        {
+                            "clk": "in",
+                            "address": "in",
+                            "write_data": "in",
+                            "read_data": "out",
+                        },
+                    )
+                    self.assertGreater(
+                        len(app.design.boundaries),
+                        len(initial.boundaries),
+                    )
+                    self.assertEqual(
+                        app._selected_scope_path(), "memory_top.u_memory"
+                    )
+                    self.assertIsNone(app._resolve)
+                    assert app.project is not None
+                    self.assertIn(
+                        "ram_model.sv", app.project.manifest.sources
+                    )
+                    self.assertTrue(
+                        any(
+                            message == "resolved ram_model"
+                            for message, _ in notes
+                        ),
+                        notes,
+                    )
+
+
 class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):
     """A live rebuild runs off the UI thread and commits only on success."""
 
@@ -2123,8 +2965,10 @@ class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):
             warnings_out.append("candidate warning")
             return new
 
-        def discard(manifest: Manifest, design: Design) -> bool:
-            seen.append((manifest, design))
+        def discard(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
+            seen.append((manifest, design, warnings))
             return False
 
         app.elaborator = fake
@@ -2135,7 +2979,9 @@ class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):
             )
             await _wait_for(pilot, lambda: app.elaborating is None)
 
-            self.assertEqual(seen, [(candidate, new)])
+            self.assertEqual(
+                seen, [(candidate, new, ["candidate warning"])]
+            )
             self.assertIs(app.design, old)
             self.assertEqual(app.last_warnings, [])
             self.assertEqual(notes, [])
@@ -2152,7 +2998,9 @@ class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):
             warnings_out.append("candidate warning")
             return new
 
-        def keep(manifest: Manifest, design: Design) -> bool:
+        def keep(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
             app.set_design(design, manifest=manifest)
             return True
 

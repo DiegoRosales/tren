@@ -23,6 +23,7 @@ line numbers, y yank,
 commits, n/N walk the matches, ctrl+enter selects and closes),
 a add source files as one batch (enter adds a path, enter on an empty line or
 ctrl+enter rebuilds), A pick source files with fzf and add them as one batch,
+f add the file that declares the selected unresolved scope,
 w write the live design as a .tren.toml design file that tren open reopens,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
@@ -129,10 +130,11 @@ SEARCH_COMMITTED_KEYS = frozenset(
 # fake to control timing and failure.
 Elaborator = Callable[[Manifest, list[str]], Design]
 
-# The caller's decision after a candidate elaborates. It commits or discards
-# the candidate and returns True only when the candidate is now the live
-# design. Warnings follow the commitment, never a discarded candidate.
-Commit = Callable[[Manifest, Design], bool]
+# The caller's decision after a candidate elaborates. It receives the worker
+# warnings, applies the candidate or leaves it pending, and returns True only
+# when the candidate is now the live design. Warnings follow the commitment,
+# never a candidate that is still pending or discarded.
+Commit = Callable[[Manifest, Design, list[str]], bool]
 
 # The source-file picker seam: a session root in, selected paths out. None
 # means the user aborted. The default runs fzf; a test injects a fake.
@@ -1011,6 +1013,61 @@ class DesignFileScreen(ModalScreen[Path | None]):
         self.dismiss(path)
 
 
+class ResolveKeepScreen(ModalScreen[bool]):
+    """Ask whether to keep the added files that did not resolve the target.
+
+    Enter keeps the files and writes the candidate manifest. Escape discards
+    them, so the live design and manifest stay. The screen has no Input, so
+    the app stops the other keys while it is open: a navigation key must not
+    act on the tree behind the question. Only enter, escape and the system
+    quit key pass.
+    """
+
+    BINDINGS = [
+        Binding("enter", "keep", "keep", show=False),
+        Binding("escape", "discard", "discard", show=False),
+        Binding("ctrl+c", "help_quit", "", show=False, system=True),
+    ]
+
+    def __init__(self, module: str, files: tuple[str, ...]) -> None:
+        super().__init__()
+        self.module = module
+        self.files = files
+
+    def compose(self) -> ComposeResult:
+        noun = "file" if len(self.files) == 1 else "files"
+        with Vertical():
+            yield Label(f"Keep the added source {noun}?", id="resolve-title")
+            yield Static(
+                "added:\n"
+                + "\n".join(self.files)
+                + f"\n\n{self.module} is still unresolved.",
+                id="resolve-message",
+            )
+            yield Label(
+                f"enter: keep the {noun} and write the manifest; "
+                f"escape: discard the {noun} and keep the design unchanged",
+                id="resolve-hint",
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._app = self.app  # type: ignore[assignment]
+
+    def on_unmount(self) -> None:
+        self._app._resolve = None  # type: ignore[attr-defined]
+
+    def action_keep(self) -> None:
+        self.dismiss(True)
+
+    def action_discard(self) -> None:
+        self.dismiss(False)
+
+    def action_help_quit(self) -> None:
+        """Ctrl+C: run the app's system quit hint over the question."""
+        self.app.action_help_quit()
+
+
 class TrenApp(App[None]):
     TITLE = "tren (textual)"
     BINDINGS = [
@@ -1047,6 +1104,7 @@ class TrenApp(App[None]):
         Binding("/", "open_search", "search", priority=True),
         Binding("a", "add_sources", "add sources", priority=True),
         Binding("A", "add_sources_fzf", "pick sources", priority=True),
+        Binding("f", "resolve", "resolve box", priority=True),
         Binding("w", "save_design", "write design file", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
@@ -1194,6 +1252,8 @@ class TrenApp(App[None]):
         self._add: "AddSourcesScreen | None" = None
         # the w write-design-file modal when it is on screen
         self._design_file: "DesignFileScreen | None" = None
+        # the f keep/discard question when it is on screen
+        self._resolve: "ResolveKeepScreen | None" = None
         # The finder's index is an O(scopes) walk of the IR; build it on the
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
@@ -1251,8 +1311,8 @@ class TrenApp(App[None]):
         the TUI on the main thread only. The default commits it through
         `set_design`; `on_success` lets the caller check the result first
         (for example whether the added file resolved the target scope). It
-        commits or discards the candidate and returns True only when it
-        committed; warnings and `last_warnings` follow that commitment.
+        receives the worker warnings and returns True only when it applied
+        the candidate; warnings and `last_warnings` follow that commitment.
 
         A rebuild already in flight cannot be cancelled: yosys and slang run
         to completion, so quitting the app waits for them.
@@ -1326,7 +1386,8 @@ class TrenApp(App[None]):
     ) -> None:
         """Commit a finished candidate, then show its warnings.
 
-        A discarded candidate leaves the live design, `last_warnings` and the
+        A callback may leave the candidate pending a decision. A pending or
+        discarded candidate leaves the live design, `last_warnings` and the
         notification area unchanged.
         """
         self.elaborating = None
@@ -1339,12 +1400,16 @@ class TrenApp(App[None]):
                 self.set_design(design, manifest=manifest)
                 committed = True
             else:
-                committed = bool(on_success(manifest, design))
+                committed = bool(on_success(manifest, design, warnings))
         finally:
             self._refresh_status()
         if not committed:
-            log.note(f"live elaborate: {manifest.name} discarded")
+            log.note(f"live elaborate: {manifest.name} candidate not applied")
             return
+        self._publish_warnings(warnings)
+
+    def _publish_warnings(self, warnings: list[str]) -> None:
+        """Make the warnings describe the live design and show each one."""
         self.last_warnings = list(warnings)
         for warning in warnings:
             self.notify(
@@ -3333,7 +3398,7 @@ class TrenApp(App[None]):
                 markup=False,
             )
             return None
-        if self._add is not None:
+        if self._resolve is not None or self._add is not None:
             self.bell()
             return None
         project = self.project
@@ -3404,6 +3469,170 @@ class TrenApp(App[None]):
             return
         self._add_sources_chosen(paths)
 
+    def _resolvable_project(self) -> Project | None:
+        """The project an f action can change; notify when it cannot start.
+
+        A rebuild in flight owns the design and the manifest, so a second
+        action would race it. An open modal owns the screen. A design-only
+        app has no manifest to merge into.
+        """
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return None
+        if (
+            self._resolve is not None
+            or self._add is not None
+            or self._design_file is not None
+        ):
+            self.bell()
+            return None
+        project = self.project
+        if project is None:
+            self.notify(
+                "no manifest for this design; cannot add sources",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return None
+        return project
+
+    def action_resolve(self) -> None:
+        """f: add the file that declares the selected unresolved scope.
+
+        The picker selects the file. The candidate is rebuilt in the same
+        worker as every other live elaboration. The scope path decides
+        success: a resolved target is committed at once, and a target that is
+        still unresolved asks whether to keep the file.
+        """
+        project = self._resolvable_project()
+        if project is None:
+            return
+        scope = self._scope_data(None)
+        if scope is None:
+            self.notify(
+                "f needs a selected unresolved scope",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        path = scope.name
+        module = scope.module or scope.name
+        if path in self._user_cut:
+            self.notify(
+                "f does not resolve a user cut; press X to restore it",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        if scope.blackbox_attr:
+            self.notify(
+                "f does not resolve a black box",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        if not scope.unresolved:
+            self.notify(
+                "f resolves only an unresolved scope",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        if fzf_path() is None:
+            self.notify(
+                "fzf not found; use a to add the file",
+                title="picker unavailable",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+            return
+        try:
+            paths = self._pick_sources(project.root)
+        except PickerError as exc:
+            self.notify(
+                f"{exc}; use a to add the file",
+                title="picker failed",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return
+        if paths is None:
+            return
+        if not paths:
+            self.notify(
+                f"no .sv or .v files under {project.root}",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        warnings: list[str] = []
+        candidate = add_sources(
+            project.manifest, paths, root=project.root, warnings_out=warnings
+        )
+        for warning in warnings:
+            self.notify(
+                warning,
+                title="source not added",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+        if candidate is project.manifest:
+            self.notify(
+                "no source files added",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        files = tuple(str(path) for path in paths)
+
+        def commit(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
+            target = design.scope(path)
+            if target is not None and not target.unresolved:
+                self.set_design(design, manifest=manifest)
+                self._write_manifest(manifest)
+                self._select_path(path)
+                self.notify(
+                    f"resolved {module}",
+                    title="scope resolved",
+                    timeout=6,
+                    markup=False,
+                )
+                return True
+            screen = ResolveKeepScreen(module, files)
+            self._resolve = screen
+            self.push_screen(
+                screen,
+                partial(
+                    self._resolve_decided,
+                    module=module,
+                    files=files,
+                    candidate_design=design,
+                    candidate=manifest,
+                    path=path,
+                    warnings=list(warnings),
+                ),
+            )
+            return False
+
+        self.elaborate_candidate(candidate, on_success=commit)
+
     def _design_project(self) -> Project | None:
         """The project a write-design-file action can use; notify when not.
 
@@ -3419,7 +3648,7 @@ class TrenApp(App[None]):
                 markup=False,
             )
             return None
-        if self._design_file is not None:
+        if self._design_file is not None or self._resolve is not None:
             self.bell()
             return None
         project = self.project
@@ -3523,7 +3752,9 @@ class TrenApp(App[None]):
             return
         added = len(candidate.sources) - len(project.manifest.sources)
 
-        def commit(manifest: Manifest, design: Design) -> bool:
+        def commit(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
             self.set_design(design, manifest=manifest)
             self._write_manifest(manifest)
             resolved = before - _unresolved_scopes(design)
@@ -3545,6 +3776,45 @@ class TrenApp(App[None]):
             return True
 
         self.elaborate_candidate(candidate, on_success=commit)
+
+    def _resolve_decided(
+        self,
+        keep: bool | None,
+        *,
+        module: str,
+        files: tuple[str, ...],
+        candidate_design: Design,
+        candidate: Manifest,
+        path: str,
+        warnings: list[str],
+    ) -> None:
+        """Apply the keep/discard answer for a file that did not resolve.
+
+        Keep applies the candidate design and manifest, then publishes the
+        candidate warnings. A discard changes nothing: the live design,
+        manifest, warnings and notification area stay as they were. A discard
+        never writes the design file.
+        """
+        added = ", ".join(files)
+        if not keep:
+            self.notify(
+                f"discarded {added}; design unchanged",
+                title="source discarded",
+                timeout=6,
+                markup=False,
+            )
+            return
+        self.set_design(candidate_design, manifest=candidate)
+        self._write_manifest(candidate)
+        self._select_path(path)
+        self._publish_warnings(warnings)
+        self._refresh_status()
+        self.notify(
+            f"kept {added}; {module} is still unresolved",
+            title="source kept",
+            timeout=8,
+            markup=False,
+        )
 
     def _write_manifest(self, manifest: Manifest) -> None:
         """Write the live manifest back to every file the session opened.
@@ -3603,6 +3873,7 @@ class TrenApp(App[None]):
         if action == "go_up_level" and (
             getattr(self, "_add", None) is not None
             or getattr(self, "_design_file", None) is not None
+            or getattr(self, "_resolve", None) is not None
             or getattr(self, "_search", None) is not None
         ):
             return False
@@ -3633,6 +3904,16 @@ class TrenApp(App[None]):
                 if key in ("escape", "question_mark"):
                     event.stop()
                     return
+            # The keep/discard question has no Input, so every app priority
+            # binding would otherwise fire behind it. Only the screen's own
+            # enter/escape reach it, plus the system quit key; stop the rest.
+            if self._resolve is not None and event.key not in (
+                "enter",
+                "escape",
+                "ctrl+c",
+            ):
+                event.stop()
+                return
             search = self._search
             if search is not None and getattr(search, "_committed", False):
                 if event.key == "slash":
