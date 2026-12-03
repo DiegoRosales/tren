@@ -70,7 +70,7 @@ pip install -e .
 - [Quick start](docs/quick_start.md) walks through opening example designs.
 - [Command reference](docs/command_reference.md) lists commands, options, and
   manifest fields.
-- [Advanced usage](docs/advanced_usage.md) covers filelists, parameters,
+- [Advanced usage](docs/advanced_usage.md) covers design files, parameters,
   defines, caches, Vivado projects, and HLS imports.
 - [Configuration](docs/configuration.md) describes configuration files and
   settings.
@@ -83,21 +83,25 @@ pip install -e .
 
 ### Opening a design
 
-Open a source file, a directory, a filelist, a Vivado project, or a manifest.
-Pass `--top` when the top module is not named `top`.
+Open a source file, a directory, a design file, a Vivado project, or a JSON
+manifest. Pass `--top` when the top module is not named `top`.
 
 ```sh
 tren open path/to/rtl --top my_top
 tren open path/to/design.sv --top my_top
 tren open -f rtl/top.sv -f rtl/alu.sv --top my_top
-tren open path/to/design.f --top my_top
+tren open path/to/design.tren.toml
 tren open path/to/project.xpr
 tren open path/to/manifest.json
 ```
 
 Use `-D NAME[=VALUE]` to define a macro. Use `-G NAME=VALUE` to override a
-top-level parameter. Both options can be repeated. For filelists and other
+top-level parameter. Both options can be repeated. For design files and other
 options, see the [command reference](docs/command_reference.md).
+
+Press `w` in the explorer to save the open design as a `.tren.toml` design
+file. `tren open` reopens the written file, so a session that started from
+one source file keeps its sources, includes, macros and top module.
 
 For a Vivado project, TREN also reads the RTL includes. It ignores comments
 and checks every preprocessor branch. If an include is not in the project and
@@ -169,6 +173,7 @@ pane.
 | `/` | open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump) |
 | `a` | add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once |
 | `A` | pick source files with fzf and add them as one batch (tab adds a file, enter applies; without fzf, opens the a input) |
+| `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |
 | `d` `L` | trace drivers / loads of the selected signal (opens the trace split; in the trace pane, switch direction) |

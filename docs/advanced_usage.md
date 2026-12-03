@@ -1,6 +1,6 @@
 # Advanced usage
 
-This page covers the intermediate steps: the IR cache, filelists, sources in
+This page covers the intermediate steps: the IR cache, design files, sources in
 several directories, hand-written manifests, and the Vivado importer. Run the
 commands from the repository root.
 
@@ -65,39 +65,91 @@ The manifest stores source paths relative to the directory where you ran
 `tren import`. Keep the manifest and the sources in the same relative layout,
 or pass the right `--root` to `tren elaborate` and `tren open`.
 
-## Use a filelist
+## Use a design file
 
-A `.f` filelist lists sources and options. The importer reads paths relative
-to the filelist, the same way the `-F` form of the slang command file works.
+A design file is TOML with the `.tren.toml` suffix. It holds every field of
+the manifest: sources, include directories, macros, parameters, the top
+module, the frontend, the tool flags and the black boxes. `tren open` reads it
+and needs no other option.
 
-`docs/examples/multi-dir/design.f`:
+`docs/examples/multi-dir/design.tren.toml`:
 
-```text
-// Paths are relative to this filelist. The header lives in include/.
-+incdir+include
-rtl/alu_top.sv
-ip/alu.sv
+```toml
+# TREN design file. Reopen with: tren open design.tren.toml
+name = "alu_top"
+top = "alu_top"
+frontend = "auto"
+sources = [
+  "rtl/alu_top.sv",
+  "ip/alu.sv",
+]
+incdirs = [
+  "include",
+  "ip",
+  "rtl",
+]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
 ```
 
 Open it:
 
 ```sh
-tren open docs/examples/multi-dir/design.f --top alu_top
+tren open docs/examples/multi-dir/design.tren.toml
 ```
 
-The importer records three include directories:
+A source or incdir path is relative to the design file, so the design file and
+the RTL keep the same layout. `--root` still anchors the paths in memory and
+the tool calls. An unknown key, a wrong type or malformed TOML stops the read
+with an error that names the file, so a typo cannot change the design in
+silence.
 
-- `docs/examples/multi-dir/include`, from `+incdir+`,
-- `docs/examples/multi-dir/rtl`, from the top-level source,
-- `docs/examples/multi-dir/ip`, from the ALU source.
+Keep the source directories in `incdirs` when a header sits next to its
+source. `slang` and Vivado resolve a relative `` `include `` from the
+including file's directory. yosys also searches the source directory and the
+current directory before its `-I` list. `tren import` adds every source
+directory to the incdirs, so a design file that it writes already carries
+them.
 
-The source directory floor matters. `slang` and Vivado resolve a relative
-`` `include `` from the including file's directory. yosys also searches the
-source directory and the current directory before its `-I` list. TREN adds
-every source directory to the incdirs, so a header next to its source
-resolves with no hand edit.
+### Save the design
 
-The filelist grammar supports these forms:
+Press `w` in the explorer to write the open design as a `.tren.toml` design
+file. The prompt starts at the design file the session opened, or at
+`<design>.tren.toml` in the session root. A typed path with no suffix gets
+`.tren.toml` appended. A path with another suffix is refused. The bare
+`.tren.toml` name is the project configuration file, so a design file needs
+a name before the suffix.
+
+You can also write the same file from the command line.
+`tren import <target> --out <file>.tren.toml` writes it and exits.
+`tren open <target> --out <file>.tren.toml` writes it and opens the explorer.
+
+The design file holds every field of the manifest, so
+`tren open <file>.tren.toml` reopens the same sources, include directories,
+macros, parameters, top module, frontend, tool flags and black boxes. A
+`--out` name that ends with `.tren.toml` writes a design file. Any other name
+writes a JSON manifest.
+
+## Use a `.f` filelist
+
+TREN still reads a plain `.f` filelist. It lists sources and options, and the
+importer resolves its paths from the filelist directory, the same way the `-F`
+form of the slang command file works:
+
+```text
++incdir+include
++define+SYNTHESIS
+-G WIDTH=16
+rtl/top.sv
+rtl/alu.sv
+```
+
+The grammar supports these forms:
 
 | Form | Effect |
 |---|---|
@@ -140,33 +192,33 @@ The ports become 16 bits wide and the I/O pane shows `WIDTH = 16`. Repeat
 `-G WIDTH=16` or `-G MODE=2`. If a name appears more than once, the last
 value wins and TREN prints a warning.
 
-A filelist can carry the same line. `docs/examples/parameter/design.f`:
+A design file can record the same value.
+`docs/examples/parameter/design.tren.toml` sets it in its `[params]` table:
 
-```text
-// The top-level override sets WIDTH on param_top.
--G WIDTH=16
-param_top.sv
+```toml
+[params]
+"WIDTH" = "16"
 ```
 
-Open the filelist:
+Open the design file:
 
 ```sh
-tren open docs/examples/parameter/design.f --top param_top
+tren open docs/examples/parameter/design.tren.toml
 ```
 
-A CLI value wins when the filelist sets the same name; TREN warns that the
-name is repeated. This command opens the same filelist with 32-bit ports:
+`tren open` reads the override from the file, so the ports are 16 bits wide.
+The command line applies to a source target. This command opens the source
+with 32-bit ports:
 
 ```sh
-tren open docs/examples/parameter/design.f --top param_top -G WIDTH=32
+tren open docs/examples/parameter/param_top.sv --top param_top -G WIDTH=32
 ```
 
-The importer stores the result in the manifest. Keep the manifest to inspect
-the entry:
+To inspect the manifest entry, import the source with the same value:
 
 ```sh
-tren import docs/examples/parameter/design.f --top param_top \
-    --out .cache/parameter/manifest.json
+tren import docs/examples/parameter/param_top.sv --top param_top \
+    -G WIDTH=16 --out .cache/parameter/manifest.json
 ```
 
 The `params` field then reads `[["WIDTH", "16"]]`. The elaborator passes the
@@ -199,23 +251,24 @@ The lanes are chained. `stage[7:0]` starts at `a`, each lane drives the next
 `g[0].u_lane` and press `L`: the load is the next lane input on
 `stage[15:8]`, not every lane input on the bus.
 
-A filelist can carry the same override. `docs/examples/generate/design.f`:
+A design file can record the same override.
+`docs/examples/generate/design.tren.toml` sets it in its `[params]` table:
 
-```text
-// LANES=4 generates four lanes and the wide branch.
--G LANES=4
-generate_top.sv
+```toml
+[params]
+"LANES" = "4"
 ```
 
-Open the filelist:
+Open the design file:
 
 ```sh
-tren open docs/examples/generate/design.f --top generate_top
+tren open docs/examples/generate/design.tren.toml
 ```
 
-The importer stores the parameter in the manifest. The `params` field reads
-`[["LANES", "4"]]`. The elaborator resolves the generate condition before
-TREN builds the scope tree, so the tree matches the selected parameter.
+`tren open` reads the parameter from the file. The `params` field of the
+manifest reads `[["LANES", "4"]]`. The elaborator resolves the generate
+condition before TREN builds the scope tree, so the tree matches the selected
+parameter.
 
 ## Define a macro
 
@@ -231,34 +284,33 @@ same as `-D SYNTHESIS=1`. Repeat `-D` for more macros. A value must be one
 token. If a name appears more than once, the last value wins and TREN prints
 a warning.
 
-A filelist can carry the same line. `docs/examples/define/design.f`:
+A design file can record the same macro.
+`docs/examples/define/design.tren.toml` sets it in its `[defines]` table:
 
-```text
-// The macro sets the port width.
--D TOPW=16
-define_top.sv
+```toml
+[defines]
+"TOPW" = "16"
 ```
 
-`+define+TOPW=16` and `--define-macro TOPW=16` are equivalent in a `.f` file.
-Open the filelist:
+Open the design file:
 
 ```sh
-tren open docs/examples/define/design.f --top define_top
+tren open docs/examples/define/design.tren.toml
 ```
 
-A CLI value wins when the filelist sets the same name; TREN warns that the
-name is repeated. This command opens the same filelist with 32-bit ports:
+`tren open` reads the macro from the file, so the ports are 16 bits wide. The
+command line applies to a source target. This command opens the source with
+32-bit ports:
 
 ```sh
-tren open docs/examples/define/design.f --top define_top -D TOPW=32
+tren open docs/examples/define/define_top.sv --top define_top -D TOPW=32
 ```
 
-The importer stores the result in the manifest. Keep the manifest to inspect
-the entry:
+To inspect the manifest entry, import the source with the same value:
 
 ```sh
-tren import docs/examples/define/design.f --top define_top \
-    --out .cache/define/manifest.json
+tren import docs/examples/define/define_top.sv --top define_top \
+    -D TOPW=16 --out .cache/define/manifest.json
 ```
 
 The `defines` field then reads `[["TOPW", "16"]]`. The elaborator passes the
@@ -267,36 +319,29 @@ define to both backends: slang receives `-D TOPW=16`, and yosys receives
 
 ## Use several source directories
 
-A filelist can name sources in any number of directories. This example uses
+A design file can name sources in any number of directories. This example uses
 two:
 
 ```sh
-tren open docs/examples/multi-dir/design.f --top alu_top
+tren open docs/examples/multi-dir/design.tren.toml
 ```
 
-The resulting manifest contains these source entries, in filelist order:
+The resulting manifest contains these source entries, in file order:
 
 ```text
 docs/examples/multi-dir/rtl/alu_top.sv
 docs/examples/multi-dir/ip/alu.sv
 ```
 
-To keep the imported manifest, add `--out`:
+Check the design without the explorer:
 
 ```sh
-tren open docs/examples/multi-dir/design.f --top alu_top \
-    --out .cache/multi-dir/manifest.json
-```
-
-Use `--root` when you run a command from another directory, or when the
-manifest is stored apart from the sources:
-
-```sh
-tren elaborate .cache/multi-dir/manifest.json --root .
+tren elaborate docs/examples/multi-dir/design.tren.toml
 ```
 
 `--root` is the anchor for every relative path in the manifest. It is also
-the working directory for yosys and slang.
+the working directory for yosys and slang. A design file resolves its own
+paths first, so moving the design file and the RTL together keeps it valid.
 
 ## Write a manifest by hand
 

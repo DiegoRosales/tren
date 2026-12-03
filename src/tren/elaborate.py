@@ -1,5 +1,7 @@
 """Elaboration runner: a manifest -> the TREN IR.
 
+The manifest is a JSON manifest or a ``.tren.toml`` design file.
+
 Wraps the pinned CLIs (versions recorded in README.md):
 
 - ``slang-hier --params`` - the leaf instance tree (generate paths included)
@@ -63,6 +65,7 @@ from .ir import (
     Port,
     Scope,
 )
+from .designfile import load_manifest
 from .manifest import FRONTENDS, Manifest
 from .stubs import Stub, infer as infer_stubs, render as render_stubs, summary as stub_summary
 from .tools import slang_warning
@@ -1339,8 +1342,20 @@ def _warn(message: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path, help="manifest JSON (sources relative to --root)")
-    parser.add_argument("--root", type=Path, default=Path.cwd(), help="repo root for relative paths")
+    parser.add_argument(
+        "manifest",
+        type=Path,
+        help=(
+            "manifest JSON or .tren.toml design file "
+            "(sources relative to --root)"
+        ),
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path.cwd(),
+        help="repo root for relative paths",
+    )
     parser.add_argument(
         "--cache", type=Path, default=None,
         help="cache directory (default: the cache.dir setting)",
@@ -1381,7 +1396,7 @@ def _elaborate(args: argparse.Namespace, argv: list[str] | None) -> int:
 
     warnings: list[str] = []
     try:
-        manifest = Manifest.read(args.manifest)
+        manifest = load_manifest(args.manifest, root=args.root)
     except (OSError, ValueError) as exc:
         print(f"tren: {exc}", file=sys.stderr)
         log.note(f"error: {exc}")

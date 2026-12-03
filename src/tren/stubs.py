@@ -339,7 +339,11 @@ def main(argv: list[str] | None = None) -> int:
             "standard output."
         ),
     )
-    parser.add_argument("manifest", type=Path, help="manifest JSON")
+    parser.add_argument(
+        "manifest",
+        type=Path,
+        help="manifest JSON or .tren.toml design file",
+    )
     parser.add_argument(
         "--root", type=Path, default=Path.cwd(),
         help="repo root for the manifest's relative paths",
@@ -371,11 +375,11 @@ def _stub(args: Any, argv: list[str] | None) -> int:
     import tempfile
 
     from . import log
+    from .designfile import load_manifest
     from .elaborate import report_failure, run_slang_ast
-    from .manifest import Manifest
 
     try:
-        manifest = Manifest.read(args.manifest)
+        manifest = load_manifest(args.manifest, root=args.root)
     except (OSError, ValueError) as exc:
         print(f"tren: {exc}", file=sys.stderr)
         log.note(f"error: {exc}")

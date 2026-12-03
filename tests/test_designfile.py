@@ -1,0 +1,272 @@
+"""Unit tests for the TREN design file (`.tren.toml`).
+
+The file is the live manifest in TOML: a read after a write must give the
+same Manifest. Paths on disk are relative to the design file, so the file
+and the RTL keep one layout.
+
+Run:  nix develop . -c bash -c "PYTHONPATH=src python -m unittest discover -s tests"
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from tren.designfile import (  # noqa: E402
+    is_design_file,
+    load_manifest,
+    read_design_file,
+    write_design_file,
+)
+from tren.manifest import Manifest  # noqa: E402
+
+
+def _full_manifest() -> Manifest:
+    return Manifest(
+        name="demo",
+        sources=("rtl/top.sv", "lib/cell.sv"),
+        incdirs=("inc", "lib", "rtl"),
+        defines=(("SYNTHESIS", "1"), ("WIDTH", "16")),
+        params=(("DEPTH", "8"),),
+        top="dut",
+        blackboxes=("vendor.*", "sram_*"),
+        slang_flags=("--allow-use-before-declare", "--timescale=1ns/1ps"),
+        yosys_flags=("-DSYNTHESIS",),
+        frontend="verilog",
+    )
+
+
+class DesignFileDetectTests(unittest.TestCase):
+    def test_a_design_file_name_ends_with_the_suffix(self) -> None:
+        self.assertTrue(is_design_file("design.tren.toml"))
+        self.assertTrue(is_design_file(Path("/a/b/design.tren.toml")))
+        self.assertFalse(is_design_file("design.toml"))
+        self.assertFalse(is_design_file("design.f"))
+        self.assertFalse(is_design_file("manifest.json"))
+
+    def test_the_bare_suffix_is_the_project_config_file(self) -> None:
+        self.assertFalse(is_design_file(".tren.toml"))
+        self.assertFalse(is_design_file(Path("/a/b/.tren.toml")))
+
+    def test_existence_is_not_required(self) -> None:
+        self.assertTrue(is_design_file("/nonexistent/design.tren.toml"))
+
+
+class DesignFileRoundTripTests(unittest.TestCase):
+    def test_every_field_round_trips(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _full_manifest()
+            path = write_design_file(manifest, "design.tren.toml", root)
+            self.assertEqual(path, (root / "design.tren.toml").resolve())
+            self.assertEqual(read_design_file(path, root=root), manifest)
+
+    def test_a_path_with_a_space_round_trips(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(
+                name="space demo",
+                sources=("my rtl/top file.sv",),
+                incdirs=("my inc", "my rtl"),
+                defines=(("WIDTH", "16"),),
+                params=(("DEPTH", "8"),),
+                top="memory_top",
+            )
+            path = write_design_file(manifest, "my lists/design.tren.toml", root)
+            text = path.read_text()
+            self.assertIn('"../my rtl/top file.sv"', text)
+            self.assertIn('"../my inc"', text)
+            self.assertEqual(read_design_file(path, root=root), manifest)
+
+    def test_paths_are_relative_to_the_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = write_design_file(
+                _full_manifest(), "lists/design.tren.toml", root
+            )
+            text = path.read_text()
+            self.assertIn('"../rtl/top.sv"', text)
+            self.assertIn('"../lib/cell.sv"', text)
+            self.assertIn('"../inc"', text)
+            self.assertNotIn(str(root), text)
+
+    def test_an_absolute_source_comes_back_root_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            outside = root.parent / "shared.sv"
+            manifest = Manifest(sources=(str(outside),), incdirs=(str(root),))
+            path = write_design_file(manifest, "design.tren.toml", root)
+            read = read_design_file(path, root=root)
+            self.assertEqual(
+                read.sources, (os.path.relpath(outside, root),)
+            )
+            self.assertEqual(read.incdirs, (".",))
+
+    def test_a_non_ascii_value_round_trips_as_an_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(
+                name="\u00fcmlaut", sources=("rtl/\u00fc.sv",)
+            )
+            path = write_design_file(manifest, "design.tren.toml", root)
+            text = path.read_text()
+            self.assertTrue(text.isascii())
+            self.assertIn("\\u00fcmlaut", text)
+            self.assertIn('"rtl/\\u00fc.sv"', text)
+            self.assertEqual(read_design_file(path, root=root), manifest)
+
+    def test_an_astral_value_round_trips_as_an_upper_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(sources=("proj \U0001F680/top.sv",))
+            path = write_design_file(manifest, "design.tren.toml", root)
+            text = path.read_text()
+            self.assertTrue(text.isascii())
+            self.assertIn('"proj \\U0001f680/top.sv"', text)
+            self.assertNotIn("\\ud83d", text.lower())
+            self.assertEqual(read_design_file(path, root=root), manifest)
+
+
+class DesignFileShapeTests(unittest.TestCase):
+    def test_the_defined_table_and_parameter_table(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            text = write_design_file(
+                _full_manifest(), "design.tren.toml", root
+            ).read_text()
+            self.assertIn(
+                '[defines]\n"SYNTHESIS" = "1"\n"WIDTH" = "16"', text
+            )
+            self.assertIn('[params]\n"DEPTH" = "8"', text)
+
+    def test_empty_tables_are_omitted(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            text = write_design_file(
+                Manifest(sources=("a.sv",)), "design.tren.toml", root
+            ).read_text()
+            self.assertNotIn("[defines]", text)
+            self.assertNotIn("[params]", text)
+
+    def test_arrays_are_inline_or_multiline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            text = write_design_file(
+                Manifest(
+                    sources=("a.sv", "b.sv", "c.sv"),
+                    incdirs=("rtl",),
+                ),
+                "design.tren.toml",
+                root,
+            ).read_text()
+            self.assertIn('incdirs = ["rtl"]', text)
+            self.assertIn('sources = [\n  "a.sv",\n  "b.sv",\n  "c.sv",\n]', text)
+            self.assertIn("yosys_flags = []", text)
+            self.assertIn("blackboxes = []", text)
+
+    def test_the_header_names_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            text = write_design_file(
+                Manifest(), "alu_top.tren.toml", root
+            ).read_text()
+            self.assertTrue(
+                text.startswith(
+                    "# TREN design file. Reopen with: "
+                    "tren open alu_top.tren.toml\n"
+                )
+            )
+
+    def test_a_duplicate_define_keeps_the_last_value(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(
+                defines=(("WIDTH", "8"), ("WIDTH", "16")),
+                params=(("DEPTH", "4"), ("DEPTH", "8")),
+            )
+            path = write_design_file(manifest, "design.tren.toml", root)
+            text = path.read_text()
+            self.assertEqual(text.count('"WIDTH"'), 1)
+            self.assertIn('"WIDTH" = "16"', text)
+            self.assertIn('"DEPTH" = "8"', text)
+
+    def test_a_minimal_file_takes_the_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "minimal.tren.toml"
+            path.write_text('sources = ["a.sv"]\n')
+            self.assertEqual(
+                read_design_file(path, root=root),
+                Manifest(sources=("a.sv",)),
+            )
+
+
+class DesignFileErrorTests(unittest.TestCase):
+    def _read(self, text: str) -> ValueError:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text(text)
+            with self.assertRaises(ValueError) as caught:
+                read_design_file(path, root=root)
+            self.assertIn(str(path), str(caught.exception))
+            return caught.exception
+
+    def test_an_unknown_key_names_the_key(self) -> None:
+        error = self._read('colour = "red"\n')
+        self.assertIn("colour", str(error))
+
+    def test_a_wrong_array_type_names_the_key(self) -> None:
+        error = self._read('sources = "x"\n')
+        self.assertIn("sources", str(error))
+
+    def test_a_wrong_scalar_type_names_the_key(self) -> None:
+        error = self._read("top = 3\n")
+        self.assertIn("top", str(error))
+
+    def test_a_wrong_table_value_names_the_table(self) -> None:
+        error = self._read("[defines]\nA = 1\n")
+        self.assertIn("defines", str(error))
+
+    def test_a_bad_frontend_is_rejected(self) -> None:
+        error = self._read('frontend = "vivado"\n')
+        self.assertIn("frontend", str(error))
+
+    def test_malformed_toml_is_reported(self) -> None:
+        error = self._read("sources = [\n")
+        self.assertIn("invalid TOML", str(error))
+
+
+class LoadManifestTests(unittest.TestCase):
+    def test_a_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _full_manifest()
+            path = write_design_file(manifest, "design.tren.toml", root)
+            self.assertEqual(load_manifest(path, root=root), manifest)
+
+    def test_the_bare_tren_toml_name_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(ValueError) as caught:
+                load_manifest(root / ".tren.toml", root=root)
+            message = str(caught.exception)
+            self.assertIn(".tren.toml", message)
+            self.assertIn("project configuration file", message)
+
+    def test_a_json_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = _full_manifest()
+            path = root / "manifest.json"
+            manifest.write(path)
+            self.assertEqual(load_manifest(path, root=root), manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

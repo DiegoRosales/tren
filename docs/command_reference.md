@@ -8,10 +8,10 @@ program disagree, the program is correct.
 
 | Command | Purpose |
 |---|---|
-| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a manifest, elaborate it, and open the TUI. |
-| `tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Write a design manifest. Do not open the TUI. |
-| `tren elaborate <manifest>` | Build the IR from a manifest and print a summary. Do not open the TUI. |
-| `tren stub <manifest>` | Write the black-box declarations inferred for modules the source set does not declare. |
+| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a manifest or a design file, elaborate it, and open the TUI. |
+| `tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Write a design manifest, or a design file with `--out <name>.tren.toml`. Do not open the TUI. |
+| `tren elaborate <manifest>` | Build the IR from a manifest (JSON or `.tren.toml`) and print a summary. Do not open the TUI. |
+| `tren stub <manifest>` | Write the black-box declarations inferred for a manifest (JSON or `.tren.toml`). |
 | `tren config` | Show the effective configuration. |
 | `tren config export` | Write a complete TOML template. |
 
@@ -50,12 +50,13 @@ tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                    [--top TOP] [--format auto|f|vivado]
 ```
 
-`<target>` is a manifest JSON, a `.f` filelist, a single `.sv` or `.v` file,
-a source directory, or a Vivado `.xpr`. Give a target or at least one
-`-f`/`--file`; the command stops when it gets neither or both. A `-f` path
-resolves from the current directory, the same as `<target>`. `--root` anchors
-the paths stored in the manifest, not the input paths. A missing file warns
-and is skipped; the command stops when every listed file is missing.
+`<target>` is a JSON manifest, a `.tren.toml` design file, a `.f` filelist, a
+single `.sv` or `.v` file, a source directory, or a Vivado `.xpr`. Give a
+target or at least one `-f`/`--file`; the command stops when it gets neither
+or both. A `-f` path resolves from the current directory, the same as
+`<target>`. `--root` anchors the paths stored in the manifest and the tool
+calls, not the input paths. A missing file warns and is skipped; the command
+stops when every listed file is missing.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -65,7 +66,7 @@ and is skipped; the command stops when every listed file is missing.
 | `--root DIR` | current directory | Anchor for stored relative paths and for the backend tools. |
 | `--cache DIR` | `cache.dir` | IR cache directory. A relative path resolves from the current directory. |
 | `--refresh` | off | Rebuild the IR even when the cache has an entry. |
-| `--out PATH` | none | Write the imported manifest. An existing directory receives `PATH/manifest.json`. |
+| `--out PATH` | none | Write the imported manifest. A `.tren.toml` name writes a design file. An existing directory receives `PATH/manifest.json`. |
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
 | `--log PATH` | `tren.log` | Write the run log here. The log holds the backend commands, their full output, and the steps TREN took. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
@@ -75,11 +76,12 @@ and is skipped; the command stops when every listed file is missing.
 
 `--out`, `--name`, `--top`, `--define`, `--param`, and `--format` apply only
 to a source target. The command stops with an error when the target is a
-manifest. With `-f`, the design name defaults to the root directory name.
+manifest or a design file. With `-f`, the design name defaults to the root
+directory name.
 
 A source target is imported in memory. The manifest is written only when
-`--out` is given. A manifest target is read as it is; use `tren elaborate`
-when you want to check it without the TUI.
+`--out` is given. A manifest or design file target is read as it is; use
+`tren elaborate` when you want to check it without the TUI.
 
 The default `top` is a fallback. Pass `--top` when the root module has
 another name. A Vivado project may record the root in its `TopModule`
@@ -102,7 +104,7 @@ stops when it gets neither or both.
 | `-f`, `--file PATH` | none | Add a source file. Repeat the option to list several files. The list replaces the target. A missing file warns and is skipped. |
 | `-D`, `--define NAME[=VALUE]` | none | Define a macro. No value means `1`. A value must be one token. Repeat the option for more macros. A repeated name warns; the last value wins. A `.f` filelist accepts `-D`, `+define+`, and `--define-macro`. |
 | `-G`, `--param NAME=VALUE` | none | Override a top-level parameter. Repeat the option for more parameters. A repeated name warns; the last value wins. A value must be one token. A `.f` filelist accepts the same `-G NAME=VALUE` line. |
-| `--out PATH` | target directory | Manifest file path. A directory target writes `<target>/manifest.json`; a file target writes `<target parent>/manifest.json`. With `-f`, it writes `<current directory>/manifest.json`. |
+| `--out PATH` | target directory | Manifest file path. A `.tren.toml` name writes a design file. A directory target writes `<target>/manifest.json`; a file target writes `<target parent>/manifest.json`. With `-f`, it writes `<current directory>/manifest.json`. |
 | `--name NAME` | target name, or the Vivado project name | Design name in the manifest. With `-f`, it defaults to the root directory name. |
 | `--top TOP` | `top`, or the Vivado `TopModule` | Top module. |
 | `--format FORMAT` | `auto` | Importer: `auto`, `f`, or `vivado`. It does not apply with `-f`. |
@@ -118,6 +120,9 @@ error.
 
 The plain importer has these target rules:
 
+- A `.tren.toml` target is a design file, or the project configuration file
+  when the name is bare. The command stops and names `tren open`,
+  `tren elaborate` and `tren stub` as the ways to open a design.
 - A `.f` filelist uses the filelist grammar and resolves its paths from the
   filelist directory. It can carry `-G NAME=VALUE` parameter overrides.
 - A single `.sv` or `.v` file becomes one source.
@@ -136,9 +141,11 @@ tren elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
                            [--frontend auto|verilog|slang]
 ```
 
+`<manifest>` is a JSON manifest or a `.tren.toml` design file.
+
 | Option | Default | Effect |
 |---|---|---|
-| `--root DIR` | current directory | Anchor for the manifest's relative source paths. |
+| `--root DIR` | current directory | Anchor for the manifest's relative source paths and the tool calls. |
 | `--cache DIR` | `cache.dir` | IR cache directory. |
 | `--refresh` | off | Rebuild the IR even when the cache has an entry. |
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
@@ -158,9 +165,11 @@ tren stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
                       [--log PATH | --nolog]
 ```
 
+`<manifest>` is a JSON manifest or a `.tren.toml` design file.
+
 | Option | Default | Effect |
 |---|---|---|
-| `--root DIR` | current directory | Anchor for the manifest's relative source paths. |
+| `--root DIR` | current directory | Anchor for the manifest's relative source paths and the tool calls. |
 | `--out PATH` | standard output | Write the stub file here instead of standard output. |
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
 | `--log PATH` | `tren.log` | Write the run log here. The log holds the backend commands, their full output, and the steps TREN took. |
@@ -251,6 +260,10 @@ enough.
 
 The manifest is a JSON file. Every path is relative to `--root`, or to the
 current directory when `--root` is absent.
+
+A `.tren.toml` design file holds the same fields in TOML. The names stay the
+same, except that `defines` and `params` become tables of string to string.
+Its source and incdir paths are relative to the design file.
 
 | Field | Type | Meaning |
 |---|---|---|

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tren import __main__ as cli  # noqa: E402
 from tren.bringup import is_manifest_target, load_target, main, run_tui  # noqa: E402
 from tren.config import Config  # noqa: E402
+from tren.designfile import read_design_file, write_design_file  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
 from tren.importer import import_manifest  # noqa: E402
 from tren.ir import Design  # noqa: E402
@@ -39,6 +40,27 @@ class TargetDispatchTests(unittest.TestCase):
             manifest.write_text("{}")
             self.assertTrue(is_manifest_target(manifest))
             self.assertFalse(is_manifest_target(Path(td)))
+
+    def test_a_design_file_name_is_a_manifest_target(self) -> None:
+        self.assertTrue(is_manifest_target(Path("design.tren.toml")))
+        self.assertFalse(is_manifest_target(Path("design.f")))
+
+    def test_a_design_file_is_read_not_imported(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            write_design_file(
+                Manifest(name="hand", sources=("a.sv",)), path, root
+            )
+            design = Design(top="hand")
+            with mock.patch(
+                "tren.bringup.import_manifest",
+                side_effect=AssertionError("must not import a design file"),
+            ), mock.patch("tren.bringup.elaborate", return_value=design):
+                manifest, got = load_target(path, root=root)
+            self.assertEqual(manifest.name, "hand")
+            self.assertEqual(manifest.sources, ("a.sv",))
+            self.assertIs(got, design)
 
     def test_manifest_target_is_read_not_imported(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -85,6 +107,45 @@ class TargetDispatchTests(unittest.TestCase):
             with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
                 load_target(root, root=root, out=out)
             self.assertEqual(Manifest.read(out / "manifest.json").sources, ("a.sv",))
+
+    def test_out_with_the_design_suffix_writes_a_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("module top; endmodule\n")
+            out = root / "design.tren.toml"
+            with mock.patch(
+                "tren.bringup.elaborate", return_value=Design(top="top")
+            ):
+                manifest, _ = load_target(root, root=root, out=out)
+            self.assertEqual(read_design_file(out, root=root), manifest)
+
+    def test_out_with_the_bare_config_name_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("module top; endmodule\n")
+            out = root / ".tren.toml"
+            with mock.patch(
+                "tren.bringup.elaborate", return_value=Design(top="top")
+            ):
+                with self.assertRaises(ValueError) as caught:
+                    load_target(root, root=root, out=out)
+            self.assertIn("project configuration file", str(caught.exception))
+            self.assertFalse(out.exists())
+
+    def test_a_file_list_out_with_the_design_suffix_writes_a_design_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("module top; endmodule\n")
+            out = root / "design.tren.toml"
+            with mock.patch(
+                "tren.bringup.elaborate", return_value=Design(top="top")
+            ):
+                manifest, _ = load_target(
+                    files=[str(root / "a.sv")], root=root, out=out
+                )
+            self.assertEqual(read_design_file(out, root=root), manifest)
 
     def test_file_list_is_imported_without_a_target(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -399,6 +460,83 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(kwargs["manifest_path"], out.resolve())
             self.assertEqual(kwargs["cache"], Path(Config().cache_dir))
 
+    def test_main_passes_a_design_file_out_as_the_design_path(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "design.tren.toml"
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+                io.StringIO()
+            ):
+                code = main(["a.sv", "--out", str(out), "--nolog"])
+            self.assertEqual(code, 0)
+            kwargs = launch.call_args.kwargs
+            self.assertIs(kwargs["manifest"], manifest)
+            self.assertEqual(kwargs["design_path"], out.resolve())
+            self.assertIsNone(kwargs["manifest_path"])
+
+    def test_main_passes_the_opened_design_file(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("top.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.tren.toml"
+            path.write_text('sources = ["top.sv"]\n')
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ) as load, mock.patch(
+                "tren.bringup.run_tui"
+            ) as launch, redirect_stdout(io.StringIO()):
+                code = main([str(path), "--nolog"])
+            self.assertEqual(code, 0)
+            load.assert_called_once()
+            kwargs = launch.call_args.kwargs
+            self.assertEqual(kwargs["design_path"], path.resolve())
+            self.assertIsNone(kwargs["manifest_path"])
+
+    def test_a_filelist_target_is_still_imported(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("top.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.f"
+            path.write_text("top.sv\n")
+            stdout = io.StringIO()
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ) as load, mock.patch(
+                "tren.bringup.run_tui"
+            ) as launch, redirect_stdout(stdout):
+                code = main([str(path), "--nolog"])
+            self.assertEqual(code, 0)
+            load.assert_called_once()
+            self.assertIn("imported 1 source(s)", stdout.getvalue())
+            self.assertIsNone(launch.call_args.kwargs["design_path"])
+
+    def test_a_json_manifest_target_names_no_design_file(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.json"
+            path.write_text("{}")
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+                io.StringIO()
+            ):
+                code = main([str(path), "--nolog"])
+            self.assertEqual(code, 0)
+            self.assertIsNone(launch.call_args.kwargs["design_path"])
+            self.assertEqual(launch.call_args.kwargs["manifest_path"], path)
+
     def test_main_passes_the_opened_manifest_path(self) -> None:
         design = Design(top="top")
         manifest = Manifest(sources=("a.sv",))
@@ -443,6 +581,7 @@ class LaunchTests(unittest.TestCase):
                 settings,
                 manifest=manifest,
                 manifest_path=Path("/project/manifest.json"),
+                design_path=Path("/project/design.tren.toml"),
                 cache=Path("/cache"),
             )
         app.assert_called_once_with(
@@ -451,6 +590,7 @@ class LaunchTests(unittest.TestCase):
             settings=settings,
             manifest=manifest,
             manifest_path=Path("/project/manifest.json"),
+            design_path=Path("/project/design.tren.toml"),
             cache=Path("/cache"),
             error_log=None,
         )

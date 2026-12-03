@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tren.designfile import read_design_file  # noqa: E402
 from tren.importer import (  # noqa: E402
     IMPORT_SLANG_FLAGS,
     add_sources,
@@ -390,6 +391,51 @@ class ImportCliFileListTests(unittest.TestCase):
             self.assertEqual(written.top, "dut")
             self.assertIn("format=files", stdout.getvalue())
 
+    def test_cli_writes_a_design_file_for_a_tren_toml_out(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "a.sv"
+            source.write_text("")
+            out = root / "design.tren.toml"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                code = importer_main(
+                    [str(source), "--out", str(out), "--top", "dut"]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("wrote design file", stdout.getvalue())
+            written = read_design_file(out, root=Path.cwd())
+            self.assertEqual(written.top, "dut")
+            self.assertEqual(len(written.sources), 1)
+            self.assertEqual(
+                (Path.cwd() / written.sources[0]).resolve(), source.resolve()
+            )
+
+    def test_cli_refuses_the_bare_project_config_out(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "a.sv"
+            source.write_text("")
+            out = root / ".tren.toml"
+            stderr = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code = importer_main([str(source), "--out", str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn("project configuration file", stderr.getvalue())
+            self.assertFalse(out.exists())
+
+    def test_cli_refuses_a_design_file_target(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "design.tren.toml"
+            target.write_text('sources = ["a.sv"]\n')
+            stderr = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code = importer_main([str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("tren open", stderr.getvalue())
+            self.assertFalse((root / "manifest.json").exists())
+
     def test_cli_warns_about_a_missing_file_and_keeps_the_rest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -539,6 +585,18 @@ class ImportManifestTests(unittest.TestCase):
         m = import_manifest(root / "rtl" / "top.sv", root=root)
         self.assertEqual(m.sources, ("rtl/top.sv",))
         self.assertEqual(m.name, "top")
+
+    def test_a_design_file_target_is_rejected(self) -> None:
+        _, root = self._tree()
+        for name in ("design.tren.toml", ".tren.toml"):
+            with self.subTest(name=name):
+                target = root / name
+                target.write_text('sources = ["rtl/top.sv"]\n')
+                with self.assertRaises(ValueError) as caught:
+                    import_manifest(target, root=root)
+                message = str(caught.exception)
+                self.assertIn("tren open", message)
+                self.assertIn("--out <name>.tren.toml", message)
 
     def test_sibling_include_dir_becomes_incdir(self) -> None:
         """A `` `include `` next to its source needs no manual incdir."""

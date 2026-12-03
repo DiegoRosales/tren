@@ -24,6 +24,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.config import Config  # noqa: E402
+from tren.designfile import (  # noqa: E402
+    DESIGN_SUFFIX,
+    read_design_file,
+    write_design_file,
+)
 from tren.elaborate import elaborate  # noqa: E402
 from tren.importer import add_sources, import_sources  # noqa: E402
 from tren.ir import (
@@ -42,6 +47,7 @@ from tren.manifest import Manifest  # noqa: E402
 from tren.picker import PickerError  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
+    DesignFileScreen,
     SearchScreen,
     TrenApp,
     TraceNode,
@@ -72,6 +78,7 @@ class ProjectStateTests(unittest.TestCase):
             settings=Config(),
             manifest=manifest,
             manifest_path=Path("/project/manifest.json"),
+            design_path=Path("/project/design.tren.toml"),
             cache=Path("/project/.cache"),
         )
         self.assertIsNotNone(app.project)
@@ -80,6 +87,9 @@ class ProjectStateTests(unittest.TestCase):
         self.assertIs(app.project.manifest, manifest)
         self.assertEqual(app.project.root, Path("/project"))
         self.assertEqual(app.project.manifest_path, Path("/project/manifest.json"))
+        self.assertEqual(
+            app.project.design_path, Path("/project/design.tren.toml")
+        )
         self.assertEqual(app.project.cache, Path("/project/.cache"))
 
     def test_cache_defaults_from_the_config(self) -> None:
@@ -1307,6 +1317,356 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(
                 "no .sv or .v files under",
                 " ".join(message for message, _ in notes),
+            )
+
+
+class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
+    """w: write the live design as a .tren.toml file that tren open reopens."""
+
+    def _app(self, root: Path, **kwargs) -> TrenApp:
+        manifest = Manifest(
+            sources=("top.sv",), name="memory", top="top", incdirs=(".",)
+        )
+        (root / "top.sv").write_text("")
+        return TrenApp(
+            _add_design(resolved=False),
+            root=root,
+            settings=Config(),
+            manifest=manifest,
+            **kwargs,
+        )
+
+    async def test_w_writes_the_prefilled_name(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = self._app(root)
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+
+                modal = app.screen
+                self.assertIsInstance(modal, DesignFileScreen)
+                assert isinstance(modal, DesignFileScreen)
+                self.assertIs(app.focused, modal.inputwidget)
+                self.assertEqual(modal.inputwidget.value, "memory.tren.toml")
+
+                modal.inputwidget.value = "design"
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+
+                written = (root / "design.tren.toml").resolve()
+                self.assertTrue(written.exists())
+                self.assertEqual(
+                    read_design_file(written, root=root), app.project.manifest
+                )
+                assert app.project is not None
+                self.assertEqual(app.project.design_path, written)
+                self.assertIn(
+                    f"wrote design file {written}",
+                    " ".join(message for message, _ in notes),
+                )
+
+    async def test_a_typed_name_without_a_suffix_gets_one(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = self._app(root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                modal.inputwidget.value = "alu_top"
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+
+                self.assertTrue((root / "alu_top.tren.toml").is_file())
+
+    async def test_a_foreign_suffix_keeps_the_modal_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in ("design.f", "design.toml"):
+                with self.subTest(name=name):
+                    app = self._app(root)
+                    async with app.run_test(size=(100, 30)) as pilot:
+                        await pilot.pause()
+                        await pilot.press("w")
+                        await pilot.pause()
+                        modal = app.screen
+                        assert isinstance(modal, DesignFileScreen)
+                        modal.inputwidget.value = name
+                        await pilot.press("enter")
+                        await pilot.pause()
+
+                        self.assertIs(app.screen, modal)
+                        self.assertIn(
+                            DESIGN_SUFFIX, str(modal.noticelabel.content)
+                        )
+                        self.assertEqual(
+                            [
+                                path.name
+                                for path in root.iterdir()
+                                if path.name != "top.sv"
+                            ],
+                            [],
+                        )
+
+                        await pilot.press("escape")
+                        await pilot.pause()
+
+    async def test_the_bare_config_name_keeps_the_modal_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = self._app(root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                modal.inputwidget.value = DESIGN_SUFFIX
+                await pilot.press("enter")
+                await pilot.pause()
+
+                self.assertIs(app.screen, modal)
+                self.assertIn(
+                    "project configuration file",
+                    str(modal.noticelabel.content),
+                )
+                self.assertFalse((root / DESIGN_SUFFIX).exists())
+
+                await pilot.press("escape")
+                await pilot.pause()
+
+    async def test_the_arrow_keys_do_not_move_the_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = self._app(root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                index = app._index
+
+                await pilot.press("down")
+                await pilot.pause()
+                self.assertEqual(app._index, index)
+
+                await pilot.press("up")
+                await pilot.pause()
+                self.assertEqual(app._index, index)
+
+                await pilot.press("escape")
+                await pilot.pause()
+
+    async def test_the_prefill_uses_the_opened_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            opened = root / "sources.tren.toml"
+            opened.write_text('sources = ["top.sv"]\n')
+            app = self._app(root, design_path=opened)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                self.assertEqual(modal.inputwidget.value, str(opened))
+
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIs(app.screen, modal)
+                self.assertIn(
+                    "press enter again", str(modal.noticelabel.content)
+                )
+
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+                self.assertEqual(
+                    read_design_file(opened, root=root), app.project.manifest
+                )
+                assert app.project is not None
+                self.assertEqual(app.project.design_path, opened.resolve())
+
+    async def test_an_existing_file_asks_before_the_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "design.tren.toml"
+            target.write_text("# keep me\n")
+            app = self._app(root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                modal.inputwidget.value = "design.tren.toml"
+
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIs(app.screen, modal)
+                self.assertEqual(target.read_text(), "# keep me\n")
+                self.assertIn(
+                    "press enter again", str(modal.noticelabel.content)
+                )
+
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+                self.assertIn("TREN design file", target.read_text())
+                self.assertNotEqual(target.read_text(), "# keep me\n")
+
+    async def test_an_edited_path_needs_a_new_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            first = root / "first.tren.toml"
+            second = root / "second.tren.toml"
+            first.write_text("# first\n")
+            second.write_text("# second\n")
+            app = self._app(root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                modal.inputwidget.value = "first.tren.toml"
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIs(app.screen, modal)
+
+                modal.inputwidget.value = "second.tren.toml"
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIs(app.screen, modal)
+                self.assertEqual(second.read_text(), "# second\n")
+
+    async def test_a_design_only_app_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(_add_design(resolved=False), root=root, settings=Config())
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+
+                self.assertNotIsInstance(app.screen, DesignFileScreen)
+                self.assertIsNone(app._design_file)
+                self.assertIn(
+                    "no manifest for this design",
+                    " ".join(message for message, _ in notes),
+                )
+
+            self.assertEqual(list(root.iterdir()), [])
+
+    async def test_a_rebuild_in_flight_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = self._app(root)
+            app.elaborating = "memory"
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+
+                self.assertNotIsInstance(app.screen, DesignFileScreen)
+                self.assertIn(
+                    "elaborating memory",
+                    " ".join(message for message, _ in notes),
+                )
+
+    async def test_an_add_sources_commit_rewrites_an_opened_design_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            manifest = Manifest(sources=("top.sv",), name="memory")
+            design_path = root / "design.tren.toml"
+            write_design_file(manifest, design_path, root)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                design_path=design_path,
+            )
+            app.elaborator = lambda candidate, warnings: _add_design(
+                resolved=True
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("a")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, AddSourcesScreen)
+                await pilot.press(*"a.sv")
+                await pilot.press("enter")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.project is not None
+                    and app.project.manifest.sources == ("top.sv", "a.sv"),
+                )
+
+                written = read_design_file(design_path, root=root)
+                self.assertEqual(written.sources, ("top.sv", "a.sv"))
+
+
+class ManifestWriteTests(unittest.TestCase):
+    """A source add keeps every file the session opened in step."""
+
+    def test_a_design_file_and_a_json_manifest_both_update(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design_path = root / "design.tren.toml"
+            manifest_path = root / "manifest.json"
+            opened = Manifest(sources=("top.sv",), name="memory")
+            write_design_file(opened, design_path, root)
+            opened.write(manifest_path)
+            app = TrenApp(
+                _add_design(resolved=True),
+                root=root,
+                settings=Config(),
+                manifest=opened,
+                manifest_path=manifest_path,
+                design_path=design_path,
+            )
+
+            changed = Manifest(sources=("top.sv", "a.sv"), name="memory")
+            app._write_manifest(changed)
+
+            self.assertEqual(
+                read_design_file(design_path, root=root).sources,
+                ("top.sv", "a.sv"),
+            )
+            self.assertEqual(
+                Manifest.read(manifest_path).sources, ("top.sv", "a.sv")
             )
 
 

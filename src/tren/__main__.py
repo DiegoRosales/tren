@@ -9,7 +9,8 @@ Commands:
     elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
                 [--error-log PATH] [--frontend auto|verilog|slang]
                 [--log PATH | --nolog]
-                elaborate a manifest into the TREN IR (tren.elaborate)
+                elaborate a manifest (JSON or .tren.toml) into the TREN IR
+                (tren.elaborate)
     open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog]
@@ -235,7 +236,7 @@ commands:
                 directory of sources, or an explicit -f list
   elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
                 [--error-log PATH] [--log PATH | --nolog]
-                elaborate a manifest into the TREN IR
+                elaborate a manifest (JSON or .tren.toml) into the TREN IR
   open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog]

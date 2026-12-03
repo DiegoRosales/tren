@@ -23,6 +23,7 @@ line numbers, y yank,
 commits, n/N walk the matches, ctrl+enter selects and closes),
 a add source files as one batch (enter adds a path, enter on an empty line or
 ctrl+enter rebuilds), A pick source files with fzf and add them as one batch,
+w write the live design as a .tren.toml design file that tren open reopens,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
 right/left = l/h; in the trace split right descends and left goes
@@ -63,6 +64,13 @@ from .cache import IrCache
 from .clipboard import ClipboardError, resolve_provider, write_tmux
 from .colors import port_kind, resolve_row_colors, row_style, trace_kind
 from .config import Config, ConfigError, load_config
+from .designfile import (
+    DESIGN_SUFFIX,
+    is_design_file,
+    is_project_config_name,
+    load_manifest,
+    write_design_file,
+)
 from .elaborate import elaborate, tool_failure_message, write_error_log
 from .formats import BY_NAME, PathFormat, render as render_format, render_parts
 from .importer import add_sources, resolve_source
@@ -913,6 +921,96 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
         self.inputwidget.focus()
 
 
+class DesignFileScreen(ModalScreen[Path | None]):
+    """Write the live design as a ``.tren.toml`` design file.
+
+    The Input starts at the design file the session opened, or at
+    ``<design name>.tren.toml`` under the session root. Enter checks the path
+    and writes it. A typed path with no suffix gets ``.tren.toml`` appended;
+    any other suffix is refused, because `tren open` would not reopen the
+    file. A path that already names a file asks for a second Enter, and the
+    notice under the Input says so; an edit resets that confirmation. Escape
+    closes without a write. A relative path resolves from the session root,
+    and ``~`` is accepted.
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "close", show=False),
+    ]
+
+    def __init__(self, root: Path, default: str) -> None:
+        super().__init__()
+        self.root = root
+        self.default = default
+        # the path the user has already confirmed for an overwrite
+        self.confirmed: Path | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Write the design file", id="design-file-title")
+            yield Input(
+                value=self.default,
+                placeholder="path to a .tren.toml file",
+                id="design-file-input",
+            )
+            yield Label("", id="design-file-notice")
+            yield Label(
+                "enter: write the design file; escape: close",
+                id="design-file-hint",
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.inputwidget = self.query_one("#design-file-input", Input)
+        self.noticelabel = self.query_one("#design-file-notice", Label)
+        self.inputwidget.focus()
+        self._app = self.app  # type: ignore[assignment]
+        self._app._design_file = self  # type: ignore[attr-defined]
+
+    def on_unmount(self) -> None:
+        self._app._design_file = None  # type: ignore[attr-defined]
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        """An edited path drops the overwrite confirmation."""
+        self.confirmed = None
+        self.noticelabel.update("")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter: dismiss with the path, or ask again before an overwrite."""
+        text = event.value.strip()
+        if not text:
+            self.app.bell()
+            return
+        path = Path(text).expanduser()
+        if not path.suffix:
+            path = Path(str(path) + DESIGN_SUFFIX)
+        if not path.is_absolute():
+            path = self.root / path
+        path = path.resolve()
+        if is_project_config_name(path):
+            self.noticelabel.update(
+                f"{DESIGN_SUFFIX} is the project configuration file; "
+                "add a name before the suffix"
+            )
+            self.app.bell()
+            return
+        if not is_design_file(path):
+            self.noticelabel.update(f"name the file with {DESIGN_SUFFIX}")
+            self.app.bell()
+            return
+        if path.is_dir():
+            self.noticelabel.update(f"{path} is a directory; give a file path")
+            self.app.bell()
+            return
+        if path.exists() and path != self.confirmed:
+            self.confirmed = path
+            self.noticelabel.update(
+                "file exists; press enter again to overwrite"
+            )
+            return
+        self.dismiss(path)
+
+
 class TrenApp(App[None]):
     TITLE = "tren (textual)"
     BINDINGS = [
@@ -949,6 +1047,7 @@ class TrenApp(App[None]):
         Binding("/", "open_search", "search", priority=True),
         Binding("a", "add_sources", "add sources", priority=True),
         Binding("A", "add_sources_fzf", "pick sources", priority=True),
+        Binding("w", "save_design", "write design file", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
         Binding("d", "trace_drivers", "drivers", priority=True),
@@ -1016,6 +1115,7 @@ class TrenApp(App[None]):
         *,
         manifest: Manifest | None = None,
         manifest_path: Path | None = None,
+        design_path: Path | None = None,
         cache: Path | None = None,
         error_log: Path | None = None,
         elaborator: Elaborator | None = None,
@@ -1034,6 +1134,9 @@ class TrenApp(App[None]):
                 cache=Path(settings.cache_dir) if cache is None else Path(cache),
                 manifest_path=(
                     None if manifest_path is None else Path(manifest_path)
+                ),
+                design_path=(
+                    None if design_path is None else Path(design_path)
                 ),
             )
         self._row_colors: dict[str, str] = {}
@@ -1089,6 +1192,8 @@ class TrenApp(App[None]):
         self._search: "SearchScreen | None" = None
         # the a add-sources modal when it is on screen
         self._add: "AddSourcesScreen | None" = None
+        # the w write-design-file modal when it is on screen
+        self._design_file: "DesignFileScreen | None" = None
         # The finder's index is an O(scopes) walk of the IR; build it on the
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
@@ -3299,6 +3404,74 @@ class TrenApp(App[None]):
             return
         self._add_sources_chosen(paths)
 
+    def _design_project(self) -> Project | None:
+        """The project a write-design-file action can use; notify when not.
+
+        A rebuild in flight replaces the design and the manifest when it
+        finishes, so a design file written now would be stale at once. A
+        design-only app has no manifest to write.
+        """
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return None
+        if self._design_file is not None:
+            self.bell()
+            return None
+        project = self.project
+        if project is None:
+            self.notify(
+                "no manifest for this design; cannot write a design file",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return None
+        return project
+
+    def action_save_design(self) -> None:
+        """w: write the live design as a .tren.toml file that tren open reopens.
+
+        The modal prefills the design file the session opened, else
+        ``<design name>.tren.toml`` under the session root. The write is
+        synchronous: one small text file.
+        """
+        project = self._design_project()
+        if project is None:
+            return
+        if project.design_path is not None:
+            default = str(project.design_path)
+        else:
+            default = f"{project.manifest.name}{DESIGN_SUFFIX}"
+        self.push_screen(
+            DesignFileScreen(project.root, default), self._design_saved
+        )
+
+    def _design_saved(self, path: Path | None) -> None:
+        """Write the chosen path and remember it on the session."""
+        project = self.project
+        if path is None or project is None:
+            return
+        try:
+            written = write_design_file(project.manifest, path, project.root)
+        except (OSError, ValueError) as exc:
+            self.notify(
+                f"could not write {path}: {exc}",
+                title="design file not saved",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            log.note(f"design file write failed: {path}: {exc}")
+            return
+        self.project = replace(project, design_path=written)
+        log.note(f"design file written: {written}")
+        self.notify(f"wrote design file {written}", timeout=6, markup=False)
+
     def _default_picker(self, root: Path) -> list[Path] | None:
         """Run fzf over the session root and skip the session cache."""
         project = self.project
@@ -3374,28 +3547,50 @@ class TrenApp(App[None]):
         self.elaborate_candidate(candidate, on_success=commit)
 
     def _write_manifest(self, manifest: Manifest) -> None:
-        """Write the live manifest back when the session opened one.
+        """Write the live manifest back to every file the session opened.
 
-        A session with no manifest path keeps its manifest in memory. A write
-        failure is reported but does not undo the design: the session can
-        still use the new design, and the user can fix the path or permissions.
+        A design file and a JSON manifest both mirror the manifest while the
+        session runs, so a write updates each one that is set. A session with
+        neither keeps its manifest in memory. A write failure is reported but
+        does not undo the design, and it does not stop the other write: the
+        session can still use the new design, and the user can fix the path
+        or permissions.
         """
         project = self.project
-        if project is None or project.manifest_path is None:
+        if project is None:
             return
-        try:
-            manifest.write(project.manifest_path)
-        except OSError as exc:
-            self.notify(
-                f"could not write {project.manifest_path}: {exc}",
-                title="manifest not saved",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
-            log.note(f"manifest write failed: {project.manifest_path}: {exc}")
-            return
-        log.note(f"manifest written: {project.manifest_path}")
+        if project.design_path is not None:
+            try:
+                write_design_file(manifest, project.design_path, project.root)
+            except (OSError, ValueError) as exc:
+                self.notify(
+                    f"could not write {project.design_path}: {exc}",
+                    title="design file not saved",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
+                log.note(
+                    f"design file write failed: {project.design_path}: {exc}"
+                )
+            else:
+                log.note(f"design file written: {project.design_path}")
+        if project.manifest_path is not None:
+            try:
+                manifest.write(project.manifest_path)
+            except OSError as exc:
+                self.notify(
+                    f"could not write {project.manifest_path}: {exc}",
+                    title="manifest not saved",
+                    severity="error",
+                    timeout=8,
+                    markup=False,
+                )
+                log.note(
+                    f"manifest write failed: {project.manifest_path}: {exc}"
+                )
+            else:
+                log.note(f"manifest written: {project.manifest_path}")
 
     def check_action(
         self, action: str, parameters: tuple[object, ...]
@@ -3407,6 +3602,7 @@ class TrenApp(App[None]):
         """
         if action == "go_up_level" and (
             getattr(self, "_add", None) is not None
+            or getattr(self, "_design_file", None) is not None
             or getattr(self, "_search", None) is not None
         ):
             return False
@@ -3456,8 +3652,12 @@ class TrenApp(App[None]):
                 return
             # The add-sources modal keeps its Input focused, so printable
             # keys cannot reach the app. page up/down are not printable and
-            # would still page the tree behind it; stop them here.
-            if self._add is not None and event.key in ("pageup", "pagedown"):
+            # would still page the tree behind it. The arrow aliases of j/k
+            # are not priority, so they also reach the app. Stop them here;
+            # left/right stay with the Input.
+            if (
+                self._add is not None or self._design_file is not None
+            ) and event.key in ("pageup", "pagedown", "up", "down"):
                 event.stop()
                 return
         await super().on_event(event)
@@ -3897,7 +4097,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--manifest",
         type=Path,
-        help="elaborate this manifest instead of the demo fixture",
+        help=(
+            "elaborate this manifest or design file instead of the demo "
+            "fixture"
+        ),
     )
     parser.add_argument(
         "--cache",
@@ -3915,7 +4118,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.manifest is not None:
         root = Path.cwd()
         design = elaborate(
-            Manifest.read(args.manifest),
+            load_manifest(args.manifest, root=root),
             root,
             cache=IrCache(cache, root=root),
         )

@@ -1,11 +1,12 @@
 """One-command bringup: target -> manifest -> IR -> TUI.
 
 ``tren open <target>`` takes a source tree to the explorer in one step. The
-target is either a manifest JSON or anything an importer accepts (``.f``
-filelist, ``.sv``/``.v`` file, source directory, Vivado ``.xpr``). A repeated
-``-f``/``--file`` option lists the sources instead of a target. A source
-target is imported in memory; the manifest is written only when ``--out`` is
-given. The elaborator then runs in-process and the TUI opens the result.
+target is either a manifest (a JSON manifest or a ``.tren.toml`` design file)
+or anything an importer accepts (``.f`` filelist, ``.sv``/``.v`` file, source
+directory, Vivado ``.xpr``). A repeated ``-f``/``--file`` option lists the
+sources instead of a target. A source target is imported in memory; the
+manifest is written only when ``--out`` is given. The elaborator then runs
+in-process and the TUI opens the result.
 
 The two subcommands stay available for scripted, non-interactive use:
 ``tren import`` writes a manifest and ``tren elaborate`` builds only the IR.
@@ -21,6 +22,13 @@ from pathlib import Path
 
 from . import log
 from .config import Config, ConfigError, load_config
+from .designfile import (
+    DESIGN_SUFFIX,
+    is_design_file,
+    is_project_config_name,
+    load_manifest,
+    write_design_file,
+)
 from .elaborate import IrCache, design_summary, elaborate, report_failure
 from .importer import import_manifest, import_sources, parse_define, parse_param
 from .ir import Design
@@ -28,15 +36,54 @@ from .manifest import Manifest
 
 
 def is_manifest_target(target: str | Path) -> bool:
-    """A manifest target is an existing ``.json`` file; all else is imported."""
+    """A manifest target is an existing JSON manifest or a design file.
+
+    All other targets are imported.
+    """
     target = Path(target)
-    return target.is_file() and target.suffix == ".json"
+    return is_design_file(target) or (
+        target.is_file() and target.suffix == ".json"
+    )
 
 
 def _manifest_out_path(out: str | Path) -> Path:
     """Resolve ``--out``; an existing directory receives ``manifest.json``."""
     path = Path(out).resolve()
     return path / "manifest.json" if path.is_dir() else path
+
+
+def _write_manifest_file(manifest: Manifest, path: Path, root: Path) -> None:
+    """Write a design file for a ``.tren.toml`` name, else a JSON manifest.
+
+    The bare ``.tren.toml`` name raises ValueError: it is the project
+    configuration file, not a design file.
+    """
+    if is_project_config_name(path):
+        raise ValueError(
+            f"{path}: {DESIGN_SUFFIX} is the project configuration file, "
+            "not a design file; add a name before the suffix"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if is_design_file(path):
+        write_design_file(manifest, path, root)
+    else:
+        manifest.write(path)
+
+
+def opened_design_file(target: str | Path | None) -> Path | None:
+    """The design file a target opens, or None when it does not open one.
+
+    A ``.tren.toml`` target names its design file when the file exists. A
+    ``.f`` filelist, a source file, a directory and a JSON manifest name
+    none. The result is absolute: the TUI resolves a relative input against
+    the session root, which can differ from the invocation directory.
+    """
+    if target is None:
+        return None
+    target = Path(target)
+    if is_design_file(target) and target.is_file():
+        return target.resolve()
+    return None
 
 
 def load_target(
@@ -58,8 +105,10 @@ def load_target(
 
     ``files`` lists the sources explicitly, as ``-f``/``--file`` does. It
     replaces ``target``; give one or the other. ``root`` is the anchor for
-    stored paths and tool invocation (default: current directory). ``out``
-    writes the imported manifest; without it the manifest stays in memory.
+    stored paths and tool invocation (default: current directory); it also
+    anchors the paths of a ``.tren.toml`` design file. ``out`` writes the
+    imported manifest, or a design file when its name ends with
+    ``.tren.toml``; without it the manifest stays in memory.
     ``defines`` and ``params`` are preprocessor defines and top-level
     parameter overrides. Importer warnings go to ``warnings_out`` when
     given, so the caller can show them before the TUI takes the screen.
@@ -80,9 +129,7 @@ def load_target(
             warnings_out=warnings_out,
         )
         if out is not None:
-            out_path = _manifest_out_path(out)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            manifest.write(out_path)
+            _write_manifest_file(manifest, _manifest_out_path(out), root)
     else:
         if target is None:
             raise ValueError("a target or at least one -f/--file is required")
@@ -100,7 +147,7 @@ def load_target(
                     "--out/--name/--top/--define/--param/--format only apply "
                     "when importing a source target"
                 )
-            manifest = Manifest.read(target)
+            manifest = load_manifest(target, root=root)
             duplicate_params = manifest.duplicate_params()
             duplicate_defines = manifest.duplicate_defines()
             if warnings_out is not None:
@@ -134,9 +181,7 @@ def load_target(
                 warnings_out=warnings_out,
             )
             if out is not None:
-                out_path = _manifest_out_path(out)
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                manifest.write(out_path)
+                _write_manifest_file(manifest, _manifest_out_path(out), root)
     design = elaborate(
         manifest,
         root,
@@ -154,15 +199,17 @@ def run_tui(
     *,
     manifest: Manifest | None = None,
     manifest_path: Path | None = None,
+    design_path: Path | None = None,
     cache: Path | None = None,
     error_log: Path | None = None,
 ) -> None:
     """Open the explorer on an elaborated design (a seam for unit tests).
 
-    ``manifest``, ``manifest_path`` and ``cache`` give the app the session
-    state it needs to add sources later. They stay optional for callers that
-    only have a design. ``error_log`` is where a live rebuild writes its full
-    failure; the CLI's ``--error-log`` reaches it here.
+    ``manifest``, ``manifest_path``, ``design_path`` and ``cache`` give the
+    app the session state it needs to add sources and write a design file
+    later. They stay optional for callers that only have a design.
+    ``error_log`` is where a live rebuild writes its full failure; the CLI's
+    ``--error-log`` reaches it here.
     """
     from .tui import TrenApp
 
@@ -172,6 +219,7 @@ def run_tui(
         settings=settings,
         manifest=manifest,
         manifest_path=manifest_path,
+        design_path=design_path,
         cache=cache,
         error_log=error_log,
     ).run()
@@ -187,15 +235,18 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     parser = argparse.ArgumentParser(
         prog=prog,
         description=(
-            "Import a source target (or read a manifest), elaborate it and "
-            "open the TUI."
+            "Import a source target (or read a manifest or design file), "
+            "elaborate it and open the TUI."
         ),
     )
     parser.add_argument(
         "target",
         type=Path,
         nargs="?",
-        help="manifest JSON, .f filelist, .sv/.v file, source directory, or Vivado project",
+        help=(
+            "manifest JSON, .tren.toml design file, .f filelist, .sv/.v "
+            "file, source directory, or Vivado project"
+        ),
     )
     parser.add_argument(
         "-f", "--file", action="append", dest="files", metavar="PATH",
@@ -215,8 +266,9 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     parser.add_argument(
         "--out", type=Path, default=None,
         help=(
-            "write the imported manifest here (a directory writes "
-            "<dir>/manifest.json; default: keep it in memory)"
+            "write the imported manifest here; a .tren.toml name writes a "
+            "design file, a directory writes <dir>/manifest.json "
+            "(default: keep it in memory)"
         ),
     )
     parser.add_argument(
@@ -327,13 +379,24 @@ def _open(
             f"(top={manifest.top})"
         )
         if args.out is not None:
-            print(f"  manifest: {_manifest_out_path(args.out)}")
-            log.note(f"manifest written: {_manifest_out_path(args.out)}")
+            out_path = _manifest_out_path(args.out)
+            label = "design file" if is_design_file(out_path) else "manifest"
+            print(f"  {label}: {out_path}")
+            log.note(f"{label} written: {out_path}")
+    design_path = opened_design_file(args.target)
     manifest_path: Path | None = None
-    if args.target is not None and is_manifest_target(args.target):
+    if (
+        args.target is not None
+        and is_manifest_target(args.target)
+        and not is_design_file(args.target)
+    ):
         manifest_path = Path(args.target)
     elif args.out is not None:
-        manifest_path = _manifest_out_path(args.out)
+        out_path = _manifest_out_path(args.out)
+        if is_design_file(out_path):
+            design_path = out_path
+        else:
+            manifest_path = out_path
     _print_warnings(warnings)
     for line in design_summary(design):
         print(line)
@@ -345,6 +408,7 @@ def _open(
         settings,
         manifest=manifest,
         manifest_path=manifest_path,
+        design_path=design_path,
         cache=cache,
         error_log=args.error_log,
     )

@@ -42,6 +42,11 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
+from .designfile import (
+    is_design_file,
+    is_project_config_name,
+    write_design_file,
+)
 from .manifest import Manifest
 from .vivado import find_project_xpr, parse_vivado, to_manifest_layout
 
@@ -426,6 +431,14 @@ def import_manifest(
     root = Path.cwd() if root is None else Path(root)
     warnings = [] if warnings_out is None else warnings_out
 
+    if is_design_file(target) or is_project_config_name(target):
+        raise ValueError(
+            f"{target}: a .tren.toml name is a design file or the project "
+            "configuration file, not RTL. Use 'tren open', 'tren elaborate' "
+            "or 'tren stub' to open a design, or --out <name>.tren.toml to "
+            "write one."
+        )
+
     fmt = fmt if fmt and fmt != "auto" else detect_format(target)
     if fmt == "vivado":
         return _import_vivado(
@@ -543,8 +556,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out", type=Path, default=None,
-        help="manifest path (default: <target dir>/manifest.json, "
-        "or <cwd>/manifest.json with -f)",
+        help="manifest path; a .tren.toml name writes a design file "
+        "(default: <target dir>/manifest.json, or <cwd>/manifest.json "
+        "with -f)",
     )
     parser.add_argument(
         "--name", default=None,
@@ -610,16 +624,27 @@ def main(argv: list[str] | None = None) -> int:
             base = args.target.parent if args.target.is_file() else args.target
         out = args.out if args.out is not None else base / "manifest.json"
         out = out.resolve()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        manifest.write(out)
+        if is_project_config_name(out):
+            raise ValueError(
+                f"{out}: the bare .tren.toml name is the project "
+                "configuration file, not a design file; add a name before "
+                "the suffix"
+            )
+        design_file = is_design_file(out)
+        if design_file:
+            write_design_file(manifest, out, Path.cwd())
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write(out)
     except (OSError, ValueError) as exc:
         for warning in warnings:
             print(f"  warning: {warning}", file=sys.stderr)
         print(f"tren import: {exc}", file=sys.stderr)
         return 2
 
+    what = "design file" if design_file else "manifest"
     print(
-        f"wrote manifest for {len(manifest.sources)} source(s) to {out}\n"
+        f"wrote {what} for {len(manifest.sources)} source(s) to {out}\n"
         f"  name={manifest.name} top={manifest.top} format={effective}"
     )
     for inc in manifest.incdirs:

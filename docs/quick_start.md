@@ -97,7 +97,7 @@ The target can be any of these forms:
 tren open path/to/rtl --top my_top
 tren open path/to/design.sv --top my_top
 tren open -f path/to/a.sv -f path/to/b.sv --top my_top
-tren open path/to/design.f --top my_top
+tren open path/to/design.tren.toml
 tren open path/to/project.xpr
 tren open path/to/manifest.json
 ```
@@ -125,7 +125,7 @@ box cuts are in the [README user guide](../README.md#user-guide).
 ## Next steps
 
 - [Command reference](command_reference.md) lists every command and option.
-- [Advanced usage](advanced_usage.md) covers the cache, filelists, multiple
+- [Advanced usage](advanced_usage.md) covers the cache, design files, multiple
   source directories, and hand-written manifests.
 - [Examples](examples/README.md) lists the example directories and their
   commands.
