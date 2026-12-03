@@ -33,6 +33,7 @@ from .elaborate import IrCache, design_summary, elaborate, report_failure
 from .importer import import_manifest, import_sources, parse_define, parse_param
 from .ir import Design
 from .manifest import Manifest
+from .vivado import find_project_xpr
 
 
 def is_manifest_target(target: str | Path) -> bool:
@@ -74,13 +75,26 @@ def opened_design_file(target: str | Path | None) -> Path | None:
     """The design file a target opens, or None when it does not open one.
 
     A ``.tren.toml`` target names its design file when the file exists. A
-    ``.f`` filelist, a source file, a directory and a JSON manifest name
-    none. The result is absolute: the TUI resolves a relative input against
-    the session root, which can differ from the invocation directory.
+    directory that holds exactly one design file names that file. A ``.f``
+    filelist, a source file, a JSON manifest, and a directory with no design
+    file or more than one design file name none. A directory with an `.xpr`
+    names none: the Vivado importer opens that project instead. The result
+    is absolute: the TUI resolves a relative input against the session root,
+    which can differ from the invocation directory.
     """
     if target is None:
         return None
     target = Path(target)
+    if target.is_dir():
+        if find_project_xpr(target) is not None:
+            return None
+        design_files = sorted(
+            p for p in target.glob("*.tren.toml")
+            if not is_project_config_name(p)
+        )
+        if len(design_files) == 1:
+            return design_files[0].resolve()
+        return None
     if is_design_file(target) and target.is_file():
         return target.resolve()
     return None

@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from tren.designfile import read_design_file  # noqa: E402
+from tren.designfile import read_design_file, write_design_file  # noqa: E402
 from tren.importer import (  # noqa: E402
     IMPORT_SLANG_FLAGS,
     add_sources,
@@ -436,6 +436,21 @@ class ImportCliFileListTests(unittest.TestCase):
             self.assertIn("tren open", stderr.getvalue())
             self.assertFalse((root / "manifest.json").exists())
 
+    def test_cli_rejects_overrides_for_a_design_file_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "rtl"
+            target.mkdir()
+            (target / "design.tren.toml").write_text(
+                'sources = ["top.sv"]\n'
+            )
+            stderr = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code = importer_main([str(target), "--top", "other"])
+            self.assertEqual(code, 2)
+            self.assertIn("only apply when importing", stderr.getvalue())
+            self.assertFalse((target / "manifest.json").exists())
+
     def test_cli_warns_about_a_missing_file_and_keeps_the_rest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -620,6 +635,80 @@ class ImportManifestTests(unittest.TestCase):
     def test_dir_name_default(self) -> None:
         _, root = self._tree()
         self.assertEqual(import_manifest(root / "rtl", root=root).name, "rtl")
+
+    def test_dir_with_one_design_file_returns_its_manifest(self) -> None:
+        _, root = self._tree()
+        manifest = Manifest(
+            name="alu",
+            sources=("rtl/top.sv", "rtl/sub/leaf.sv"),
+            incdirs=("inc", "rtl", "rtl/sub"),
+            defines=(("SYNTHESIS", "1"),),
+            params=(("WIDTH", "16"),),
+            top="dut",
+        )
+        write_design_file(
+            manifest, root / "rtl" / "design.tren.toml", root
+        )
+        m = import_manifest(root / "rtl", root=root)
+        self.assertEqual(m, manifest)
+        self.assertEqual(m.top, "dut")
+        self.assertIn("inc", m.incdirs)
+        self.assertEqual(m.defines, (("SYNTHESIS", "1"),))
+        self.assertEqual(m.params, (("WIDTH", "16"),))
+
+    def test_dir_with_two_design_files_raises(self) -> None:
+        _, root = self._tree()
+        for name in ("a", "b"):
+            (root / "rtl" / f"{name}.tren.toml").write_text(
+                'sources = ["top.sv"]\n'
+            )
+        with self.assertRaises(ValueError) as caught:
+            import_manifest(root / "rtl", root=root)
+        message = str(caught.exception)
+        self.assertIn("multiple design files found", message)
+        self.assertIn("a.tren.toml", message)
+        self.assertIn("b.tren.toml", message)
+        self.assertIn("pass one explicitly", message)
+
+    def test_dir_with_a_design_file_and_a_filelist_raises(self) -> None:
+        _, root = self._tree()
+        (root / "rtl" / "design.tren.toml").write_text(
+            'sources = ["top.sv"]\n'
+        )
+        (root / "rtl" / "list.f").write_text("top.sv\n")
+        with self.assertRaises(ValueError) as caught:
+            import_manifest(root / "rtl", root=root)
+        message = str(caught.exception)
+        self.assertIn("design file and a filelist", message)
+        self.assertIn("design.tren.toml", message)
+        self.assertIn("list.f", message)
+        self.assertIn("pass one explicitly", message)
+
+    def test_dir_with_only_the_bare_config_file_still_scans(self) -> None:
+        _, root = self._tree()
+        (root / "rtl" / ".tren.toml").write_text("not a design file\n")
+        m = import_manifest(root / "rtl", root=root)
+        self.assertEqual(m.sources, ("rtl/sub/leaf.sv", "rtl/top.sv"))
+        self.assertEqual(m.name, "rtl")
+
+    def test_dir_with_a_design_file_rejects_cli_overrides(self) -> None:
+        _, root = self._tree()
+        (root / "rtl" / "design.tren.toml").write_text(
+            'sources = ["top.sv"]\n'
+        )
+        cases = {
+            "name": {"name": "other"},
+            "top": {"top": "other"},
+            "defines": {"defines": [("SYNTHESIS", "1")]},
+            "params": {"params": [("WIDTH", "16")]},
+        }
+        for label, options in cases.items():
+            with self.subTest(option=label):
+                with self.assertRaises(ValueError) as caught:
+                    import_manifest(root / "rtl", root=root, **options)
+                self.assertIn(
+                    "only apply when importing", str(caught.exception)
+                )
 
     def test_dir_with_single_filelist_is_file_relative(self) -> None:
         _, root = self._tree()

@@ -40,6 +40,7 @@ behaviour of the backends lives in `docs/verification.md` and the sibling
 | Concept | What it does | Component | Location |
 |---|---|---|---|
 | Manifest | One normalised structure that decouples where the filelist came from from which elaborator runs. Importers write it, the elaborator reads it, a user can edit it. | `manifest` | `src/tren/manifest.py` |
+| Design file | The live manifest as TOML with the `.tren.toml` suffix. `write_design_file` stores every manifest field with paths relative to the file; `read_design_file` reads it back and re-anchors the paths to the session root. | `designfile` | `src/tren/designfile.py` |
 | On-disk elaboration cache | Elaborate once, serialise to `.cache/tren`, start instantly on a warm cache. | `cache`, `ir` | `src/tren/cache.py`, `elaborate.py:elaborate` |
 | Input-keyed cache key | A sha256 of the canonical manifest plus each source's mtime and size invalidates on any edit. | `cache` | `cache.py:inputs_key`, `cache_key` |
 | IR schema fingerprint | The cache key includes a digest of the IR dataclass layout, so a shape change re-elaborates once. | `cache`, `ir` | `ir.py:schema_id`, `SCHEMA_VERSION` |

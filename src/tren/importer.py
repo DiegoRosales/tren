@@ -45,6 +45,7 @@ from pathlib import Path
 from .designfile import (
     is_design_file,
     is_project_config_name,
+    read_design_file,
     write_design_file,
 )
 from .manifest import Manifest
@@ -426,6 +427,11 @@ def import_manifest(
     filelist/dir importer is used. ``defines`` and
     ``params`` are preprocessor defines and top-level parameter overrides;
     a CLI value wins over a filelist value.
+
+    A directory that holds exactly one design file reads that file. Two
+    design files, or a design file and a filelist, raise ValueError and ask
+    for one explicit target. A directory with only the bare ``.tren.toml``
+    project configuration file still scans for sources.
     """
     target = Path(target)
     root = Path.cwd() if root is None else Path(root)
@@ -466,7 +472,31 @@ def import_manifest(
             file_params = []
             anchor = None
     elif target.is_dir():
+        design_files = sorted(
+            p for p in target.glob("*.tren.toml")
+            if not is_project_config_name(p)
+        )
         filelists = sorted(target.glob("*.f"))
+        if design_files:
+            if len(design_files) > 1:
+                raise ValueError(
+                    "multiple design files found: "
+                    + ", ".join(str(p) for p in design_files)
+                    + " -- pass one explicitly"
+                )
+            if filelists:
+                raise ValueError(
+                    "a design file and a filelist found: "
+                    f"{design_files[0]}, "
+                    + ", ".join(str(p) for p in filelists)
+                    + " -- pass one explicitly"
+                )
+            if name is not None or top is not None or defines or params:
+                raise ValueError(
+                    "--name/--top/--define/--param only apply when "
+                    "importing a source target"
+                )
+            return read_design_file(design_files[0], root=root)
         if filelists:
             if len(filelists) > 1:
                 raise ValueError(

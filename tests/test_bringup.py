@@ -22,7 +22,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren import __main__ as cli  # noqa: E402
-from tren.bringup import is_manifest_target, load_target, main, run_tui  # noqa: E402
+from tren.bringup import (  # noqa: E402
+    is_manifest_target,
+    load_target,
+    main,
+    opened_design_file,
+    run_tui,
+)
 from tren.config import Config  # noqa: E402
 from tren.designfile import read_design_file, write_design_file  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
@@ -61,6 +67,40 @@ class TargetDispatchTests(unittest.TestCase):
             self.assertEqual(manifest.name, "hand")
             self.assertEqual(manifest.sources, ("a.sv",))
             self.assertIs(got, design)
+
+    def test_a_directory_with_one_design_file_names_it(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design = root / "design.tren.toml"
+            design.write_text('sources = ["a.sv"]\n')
+            self.assertEqual(opened_design_file(root), design.resolve())
+
+    def test_a_directory_without_one_design_file_names_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertIsNone(opened_design_file(root))
+            (root / ".tren.toml").write_text("not a design file\n")
+            self.assertIsNone(opened_design_file(root))
+            (root / "a.tren.toml").write_text('sources = ["a.sv"]\n')
+            (root / "b.tren.toml").write_text('sources = ["b.sv"]\n')
+            self.assertIsNone(opened_design_file(root))
+
+    def test_a_directory_with_an_xpr_names_no_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project.xpr").write_text("<Project/>\n")
+            (root / "design.tren.toml").write_text('sources = ["a.sv"]\n')
+            self.assertIsNone(opened_design_file(root))
+
+    def test_a_filelist_and_a_source_file_name_no_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            filelist = root / "design.f"
+            filelist.write_text("a.sv\n")
+            source = root / "a.sv"
+            source.write_text("")
+            self.assertIsNone(opened_design_file(filelist))
+            self.assertIsNone(opened_design_file(source))
 
     def test_manifest_target_is_read_not_imported(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -518,6 +558,27 @@ class LaunchTests(unittest.TestCase):
             load.assert_called_once()
             self.assertIn("imported 1 source(s)", stdout.getvalue())
             self.assertIsNone(launch.call_args.kwargs["design_path"])
+
+    def test_main_passes_a_directory_design_path(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design_file = root / "design.tren.toml"
+            design_file.write_text('sources = ["a.sv"]\n')
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target", return_value=(manifest, design)
+            ) as load, mock.patch(
+                "tren.bringup.run_tui"
+            ) as launch, redirect_stdout(io.StringIO()):
+                code = main([str(root), "--nolog"])
+            self.assertEqual(code, 0)
+            load.assert_called_once()
+            kwargs = launch.call_args.kwargs
+            self.assertEqual(kwargs["design_path"], design_file.resolve())
+            self.assertIsNone(kwargs["manifest_path"])
 
     def test_a_json_manifest_target_names_no_design_file(self) -> None:
         design = Design(top="top")

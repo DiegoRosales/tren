@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 409 tests.
+Pure Python plus `make -n` dry runs of the Makefile. 660 tests.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.
@@ -49,8 +49,14 @@ Pure Python plus `make -n` dry runs of the Makefile. 409 tests.
   diverging in every dimension, and the per-segment display parts that the
   status line uses.
 - **Importers** (`tests/test_importer.py` / `test_vivado.py`): filelist
-  grammar, dir scans, Vivado `.xpr` FileSets/TopModule/`$PSRCDIR` vars, `.vh`
-  include-file exclusion, format autodetection.
+  grammar, dir scans, the directory rule (one design file is used; two design
+  files, or a design file plus a `.f` filelist, stop with an error), Vivado
+  `.xpr` FileSets/TopModule/`$PSRCDIR` vars, `.vh` include-file exclusion,
+  format autodetection.
+- **Design file** (`tests/test_designfile.py`): every field round-trips
+  through `write_design_file` and `read_design_file`, paths re-anchor to the
+  session root, the header and the values stay ASCII, a surrogate code point
+  is refused, and the bare `.tren.toml` config name is not a design file.
 - **Manifest** (`tests/test_ir.py` + `cache`): canonical bytes stable across
   dict ordering; cache key changes with source mtime/size.
 - **Configuration** (`tests/test_config.py`): the four layers in precedence

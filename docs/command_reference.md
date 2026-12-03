@@ -58,6 +58,10 @@ or both. A `-f` path resolves from the current directory, the same as
 calls, not the input paths. A missing file warns and is skipped; the command
 stops when every listed file is missing.
 
+A directory that holds exactly one design file uses that file. More than one
+design file stops with an error. A design file and a `.f` filelist also stop
+with an error. Both errors ask for one explicit target.
+
 | Option | Default | Effect |
 |---|---|---|
 | `-f`, `--file PATH` | none | Add a source file. Repeat the option to list several files. The list replaces the target. A missing file warns and is skipped. |
@@ -81,7 +85,9 @@ directory name.
 
 A source target is imported in memory. The manifest is written only when
 `--out` is given. A manifest or design file target is read as it is; use
-`tren elaborate` when you want to check it without the TUI.
+`tren elaborate` when you want to check it without the TUI. `tren open <dir>`
+reads a directory that holds one design file. `tren elaborate` takes the
+design file path, not the directory.
 
 The default `top` is a fallback. Pass `--top` when the root module has
 another name. A Vivado project may record the root in its `TopModule`
@@ -128,10 +134,15 @@ The plain importer has these target rules:
 - A single `.sv` or `.v` file becomes one source.
 - A directory with one `.f` file uses that filelist. A directory with more
   than one `.f` file stops with an error.
-- A directory without a `.f` file is scanned for `*.sv` and `*.v` files.
+- A directory with one design file uses that file. A directory with more
+  than one design file, or with a design file and a `.f` filelist, stops
+  with an error.
+- A directory without a `.f` file or a design file is scanned for `*.sv` and
+  `*.v` files.
 - A directory that contains an `.xpr` file, or a target that is an `.xpr`
-  file, selects the Vivado importer. With more than one `.xpr` file, the
-  importer uses `project.xpr` first, then `<dir name>.xpr`.
+  file, selects the Vivado importer. This check runs before the design-file
+  rule. With more than one `.xpr` file, the importer uses `project.xpr`
+  first, then `<dir name>.xpr`.
 
 ## `tren elaborate`
 

@@ -103,6 +103,11 @@ Open it:
 tren open docs/examples/multi-dir/design.tren.toml
 ```
 
+A directory that holds exactly one design file opens that file, so
+`tren open docs/examples/multi-dir` reads the same design. More than one
+design file stops with an error. A design file and a `.f` filelist also stop
+with an error. Both errors ask for one explicit target.
+
 A source or incdir path is relative to the design file, so the design file and
 the RTL keep the same layout. `--root` still anchors the paths in memory and
 the tool calls. An unknown key, a wrong type or malformed TOML stops the read
@@ -124,6 +129,11 @@ file. The prompt starts at the design file the session opened, or at
 `.tren.toml` appended. A path with another suffix is refused. The bare
 `.tren.toml` name is the project configuration file, so a design file needs
 a name before the suffix.
+
+To convert an existing JSON manifest, open the manifest and press `w`. The
+session reads the manifest and then writes it as a design file.
+`tren open manifest.json --out <file>.tren.toml` is refused, because `--out`
+applies only to a source target.
 
 You can also write the same file from the command line.
 `tren import <target> --out <file>.tren.toml` writes it and exits.

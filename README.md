@@ -95,6 +95,8 @@ tren open path/to/project.xpr
 tren open path/to/manifest.json
 ```
 
+If a directory holds exactly one design file, `tren open` uses it.
+
 Use `-D NAME[=VALUE]` to define a macro. Use `-G NAME=VALUE` to override a
 top-level parameter. Both options can be repeated. For design files and other
 options, see the [command reference](docs/command_reference.md).

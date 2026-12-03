@@ -144,40 +144,61 @@ def read_design_file(path: str | Path, *, root: str | Path) -> Manifest:
     )
 
 
+def _ascii_char(char: str) -> str:
+    """One character as ASCII.
+
+    A printable ASCII character stays verbatim. A control character uses
+    ``\\b``, ``\\t``, ``\\n``, ``\\f``, ``\\r`` or ``\\u00XX``. A code point
+    above U+007F uses ``\\uXXXX`` up to U+FFFF and ``\\UXXXXXXXX`` above. A
+    surrogate code point raises ValueError: TOML rejects a surrogate escape.
+    """
+    code = ord(char)
+    if char == "\b":
+        return "\\b"
+    if char == "\t":
+        return "\\t"
+    if char == "\n":
+        return "\\n"
+    if char == "\f":
+        return "\\f"
+    if char == "\r":
+        return "\\r"
+    if 0x20 <= code <= 0x7E:
+        return char
+    if 0xD800 <= code <= 0xDFFF:
+        raise ValueError(
+            f"cannot write surrogate code point U+{code:04X} as ASCII"
+        )
+    if code <= 0xFFFF:
+        return f"\\u{code:04x}"
+    return f"\\U{code:08x}"
+
+
 def _toml_string(value: str) -> str:
     """A TOML basic string. The output is ASCII.
 
-    A printable ASCII character stays verbatim. ``"`` and ``\\`` take a short
-    escape. A control character uses ``\\b``, ``\\t``, ``\\n``, ``\\f``,
-    ``\\r`` or ``\\u00XX``. A code point above U+007F uses ``\\uXXXX`` up to
-    U+FFFF and ``\\UXXXXXXXX`` above. TOML rejects a surrogate escape, so an
-    astral character must take the ``\\U`` form.
+    ``"`` and ``\\`` take a short escape. Every other character goes through
+    ``_ascii_char``. A surrogate code point raises ValueError.
     """
     parts = ['"']
     for char in value:
-        code = ord(char)
         if char == '"':
             parts.append('\\"')
         elif char == "\\":
             parts.append("\\\\")
-        elif char == "\b":
-            parts.append("\\b")
-        elif char == "\t":
-            parts.append("\\t")
-        elif char == "\n":
-            parts.append("\\n")
-        elif char == "\f":
-            parts.append("\\f")
-        elif char == "\r":
-            parts.append("\\r")
-        elif 0x20 <= code <= 0x7E:
-            parts.append(char)
-        elif code <= 0xFFFF:
-            parts.append(f"\\u{code:04x}")
         else:
-            parts.append(f"\\U{code:08x}")
+            parts.append(_ascii_char(char))
     parts.append('"')
     return "".join(parts)
+
+
+def _comment_text(value: str) -> str:
+    """Comment text that is ASCII and stays on one line.
+
+    A printable ASCII character stays verbatim. Every other character takes
+    the ``_ascii_char`` escape, so a newline cannot break the comment.
+    """
+    return "".join(_ascii_char(char) for char in value)
 
 
 def _toml_array(key: str, values: tuple[str, ...]) -> str:
@@ -206,7 +227,8 @@ def write_design_file(
     sources and incdirs relative to its own directory. ``path`` resolves from
     ``root`` when it is relative, and ``~`` is accepted. Parent directories
     are made. The write is ASCII: a non-ASCII value becomes a ``\\uXXXX`` or
-    ``\\UXXXXXXXX`` escape.
+    ``\\UXXXXXXXX`` escape. A value with a surrogate code point raises
+    ValueError and writes nothing.
     """
     root = Path(root).resolve()
     target = Path(path).expanduser()
@@ -217,7 +239,8 @@ def write_design_file(
     base = target.parent
 
     lines = [
-        f"# TREN design file. Reopen with: tren open {target.name}",
+        "# TREN design file. Reopen with: "
+        f"tren open {_comment_text(target.name)}",
         f"name = {_toml_string(manifest.name)}",
         f"top = {_toml_string(manifest.top)}",
         f"frontend = {_toml_string(manifest.frontend)}",

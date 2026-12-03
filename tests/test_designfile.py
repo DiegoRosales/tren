@@ -132,6 +132,20 @@ class DesignFileRoundTripTests(unittest.TestCase):
             self.assertEqual(read_design_file(path, root=root), manifest)
 
 
+class DesignFileWriteErrorTests(unittest.TestCase):
+    def test_a_surrogate_code_point_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            with self.assertRaises(ValueError) as caught:
+                write_design_file(
+                    Manifest(sources=("a\ud800b.sv",)), path, root
+                )
+            self.assertIn("surrogate", str(caught.exception))
+            self.assertIn("U+D800", str(caught.exception))
+            self.assertFalse(path.exists())
+
+
 class DesignFileShapeTests(unittest.TestCase):
     def test_the_defined_table_and_parameter_table(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -168,6 +182,18 @@ class DesignFileShapeTests(unittest.TestCase):
             self.assertIn('sources = [\n  "a.sv",\n  "b.sv",\n  "c.sv",\n]', text)
             self.assertIn("yosys_flags = []", text)
             self.assertIn("blackboxes = []", text)
+
+    def test_a_non_ascii_file_name_keeps_an_ascii_header(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(sources=("a.sv",))
+            path = write_design_file(
+                manifest, "dise\u00f1o.tren.toml", root
+            )
+            text = path.read_text()
+            self.assertTrue(text.isascii())
+            self.assertIn("tren open dise\\u00f1o.tren.toml", text)
+            self.assertEqual(read_design_file(path, root=root), manifest)
 
     def test_the_header_names_the_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -14,15 +14,16 @@ Commands:
     open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog]
-                import the target (or the -f list) unless it is a manifest,
-                elaborate it and open the TUI (tren.bringup)
+                import the target (or the -f list) unless it is a manifest
+                or a design file, elaborate it and open the TUI (tren.bringup)
     config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template (tren.config)
     stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
                 [--log PATH | --nolog]
-                write the black-box declarations inferred for modules the
-                source set does not declare (tren.stubs)
+                write the black-box declarations inferred for a manifest
+                (JSON or .tren.toml) whose source set does not declare a
+                module (tren.stubs)
 
 Options:
 
@@ -240,15 +241,16 @@ commands:
   open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog]
-                import the target (or the -f list) unless it is a manifest,
-                elaborate it and open the TUI
+                import the target (or the -f list) unless it is a manifest
+                or a design file, elaborate it and open the TUI
   config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template
   stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
                 [--log PATH | --nolog]
-                write the black-box declarations inferred for modules the
-                source set does not declare
+                write the black-box declarations inferred for a manifest
+                (JSON or .tren.toml) whose source set does not declare a
+                module
 
 debug flags:
   --debug-config
