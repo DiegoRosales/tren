@@ -21,8 +21,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from textual.widgets import ListView
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tren.cache import IrCache  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.designfile import (  # noqa: E402
     DESIGN_SUFFIX,
@@ -50,6 +53,7 @@ from tren.tui import (
     DesignFileScreen,
     ResolveKeepScreen,
     SearchScreen,
+    TopModuleScreen,
     TrenApp,
     TraceNode,
     _cell_row_label,
@@ -59,7 +63,9 @@ from tren.tui import (
     _parse_src,
     _pin_slice,
     _src_focus,
+    _top_candidates,
     _window_start,
+    load_design,
     net_leaf_label,
     port_leaf_label,
 )
@@ -670,6 +676,52 @@ class DesignSwapTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(app._current_node)
             self.assertEqual(app._current_node.label.plain, "other/")
             self.assertEqual(app._scope_data(app._current_node).name, "other")
+
+
+class TopModuleCandidatesTests(unittest.TestCase):
+    """The switch-top list: roots in design order, then the rest A-Z."""
+
+    def test_roots_come_first_then_the_other_modules_alphabetically(self) -> None:
+        design = Design(
+            top="top",
+            scopes=(
+                Scope(
+                    name="top",
+                    module="top",
+                    instances=(Instance(name="u_core", module="core"),),
+                ),
+                Scope(name="zeta_root", module="zeta_root"),
+                Scope(name="top.u_alu", module="alu"),
+                Scope(name="top.u_core", module="core"),
+                Scope(name="top.u_core.g[0]", module=None),
+                Scope(
+                    name="top.u_alu.u_sram",
+                    module="sram_stub",
+                    blackbox=True,
+                ),
+                Scope(
+                    name="top.u_alu.u_missing",
+                    module="missing",
+                    unresolved=True,
+                ),
+            ),
+        )
+
+        self.assertEqual(
+            _top_candidates(design),
+            ["top", "zeta_root", "alu", "core", "sram_stub"],
+        )
+
+    def test_a_design_where_every_module_is_a_root_is_listed(self) -> None:
+        design = Design(
+            top="top",
+            scopes=(
+                Scope(name="top", module=None),
+                Scope(name="core", module=None),
+            ),
+        )
+
+        self.assertEqual(_top_candidates(design), ["top", "core"])
 
 
 def _add_design(*, resolved: bool) -> Design:
@@ -2877,6 +2929,478 @@ endmodule
                         ),
                         notes,
                     )
+
+
+class TopSwitchTests(unittest.IsolatedAsyncioTestCase):
+    """t: pick another declared module and rebuild the whole design."""
+
+    async def test_t_on_the_fixture_drive_refuses_and_keeps_the_app(self) -> None:
+        app = TrenApp(load_design(), settings=Config())
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await pilot.pause()
+
+            self.assertIsNone(app._top_switch)
+            self.assertEqual(len(app.screen_stack), 1)
+            self.assertEqual(app.title, "tren: top")
+
+        self.assertIn(
+            "no manifest for this design; cannot switch the top",
+            " ".join(message for message, _ in notes),
+        )
+
+    async def test_arrow_keys_move_the_picker_and_switch_the_chosen_module(
+        self,
+    ) -> None:
+        old = Design(
+            top="top",
+            scopes=(
+                Scope(name="top", module="top"),
+                Scope(name="shared", module="shared"),
+                Scope(name="top.u_core", module="core"),
+            ),
+        )
+        new = Design(
+            top="core",
+            scopes=(
+                Scope(
+                    name="core",
+                    module="core",
+                    ports=(Port(name="out", direction="out", width=8),),
+                ),
+            ),
+        )
+        current = Manifest(sources=("a.sv",), top="top", name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        app.notify = lambda message, **kwargs: None
+        calls: list[str] = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(manifest.top)
+            return new
+
+        app.elaborator = fake
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await _wait_for(pilot, lambda: app._top_switch is not None)
+            modal = app._top_switch
+            assert isinstance(modal, TopModuleScreen)
+            self.assertEqual(modal.rows, ["top (current)", "shared", "core"])
+
+            await pilot.press("down")
+            self.assertEqual(modal.index, 1)
+            self.assertEqual(modal.listwidget.index, 1)
+            await pilot.press("down")
+            self.assertEqual(modal.index, 2)
+            self.assertEqual(modal.listwidget.index, 2)
+            await pilot.press("enter")
+            await _wait_for(
+                pilot, lambda: app.elaborating is None and app.design is new
+            )
+
+            self.assertEqual(calls, ["core"])
+            self.assertEqual(app.design.top, "core")
+            self.assertEqual(app._selected_scope_path(), "core")
+            self.assertEqual(app.title, "tren: core")
+
+    async def test_a_failed_switch_keeps_the_old_design_and_cuts(self) -> None:
+        old = _worker_design("old_out")
+        current = Manifest(sources=("a.sv",), top="top", name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            raise subprocess.CalledProcessError(
+                1,
+                ["yosys", "-p", "hierarchy -top core"],
+                stderr="no such module",
+            )
+
+        app.elaborator = fake
+        with tempfile.TemporaryDirectory() as td:
+            app.error_log = Path(td) / "tren_error.log"
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_core"))
+                app._user_cut.add("top.u_core")
+                await pilot.press("t")
+                await _wait_for(pilot, lambda: app._top_switch is not None)
+                modal = app._top_switch
+                assert isinstance(modal, TopModuleScreen)
+                modal_rows = modal.rows
+                await pilot.press("j")
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.last_error is not None)
+
+                self.assertEqual(modal_rows, ["top (current)", "core"])
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, current)
+                self.assertEqual(app.project.manifest.top, "top")
+                self.assertEqual(app._selected_scope_path(), "top.u_core")
+                self.assertEqual(app._user_cut, {"top.u_core"})
+                self.assertEqual(app.title, "tren: top")
+
+        self.assertTrue(
+            any(
+                kwargs.get("severity") == "error"
+                and "yosys failed (exit 1)" in message
+                for message, kwargs in notes
+            ),
+            notes,
+        )
+
+    async def test_a_switch_drops_a_cut_with_no_scope_in_the_new_design(
+        self,
+    ) -> None:
+        old = Design(
+            top="top",
+            scopes=(
+                Scope(name="top", module="top"),
+                Scope(name="top.u_core", module="core"),
+                Scope(name="shared", module="shared"),
+                Scope(name="shared.u_core", module="core"),
+            ),
+        )
+        new = Design(
+            top="shared",
+            scopes=(
+                Scope(name="shared", module="shared"),
+                Scope(name="shared.u_core", module="core"),
+            ),
+        )
+        current = Manifest(sources=("a.sv",), top="top", name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        calls: list[Manifest] = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(manifest)
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("the test did not release the rebuild")
+            return new
+
+        app.elaborator = fake
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._user_cut.add("shared")
+            await pilot.press("t")
+            await _wait_for(pilot, lambda: app._top_switch is not None)
+            modal = app._top_switch
+            assert isinstance(modal, TopModuleScreen)
+            self.assertEqual(modal.rows, ["top (current)", "shared", "core"])
+            await pilot.press("j")
+            await pilot.press("enter")
+            await _wait_for(pilot, entered.is_set)
+            app._user_cut.add("top.u_core")
+            release.set()
+            await _wait_for(
+                pilot, lambda: app.elaborating is None and app.design is new
+            )
+
+            self.assertEqual([manifest.top for manifest in calls], ["shared"])
+            self.assertIs(app.design, new)
+            self.assertEqual(app._user_cut, {"shared"})
+            self.assertEqual(app.title, "tren: shared")
+
+        self.assertTrue(
+            any(
+                "dropped cut" in message and "top.u_core" in message
+                for message, _ in notes
+            ),
+            notes,
+        )
+        self.assertTrue(
+            any(message == "top is now shared" for message, _ in notes),
+            notes,
+        )
+
+    async def test_the_picker_materialises_a_bounded_window(self) -> None:
+        total = TopModuleScreen.MAX_ROWS + 50
+        names = [f"mod{i:03d}" for i in range(total)]
+        old = Design(
+            top=names[0],
+            scopes=tuple(Scope(name=name, module=name) for name in names),
+        )
+        current = Manifest(sources=("a.sv",), top=names[0], name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        app.notify = lambda message, **kwargs: None
+        calls: list[str] = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(manifest.top)
+            return Design(
+                top=manifest.top,
+                scopes=(Scope(name=manifest.top, module=manifest.top),),
+            )
+
+        app.elaborator = fake
+        target = names[TopModuleScreen.MAX_ROWS + 10]
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await _wait_for(pilot, lambda: app._top_switch is not None)
+            modal = app._top_switch
+            assert isinstance(modal, TopModuleScreen)
+            self.assertEqual(len(modal.rows), total)
+            self.assertEqual(
+                len(modal.listwidget.children), TopModuleScreen.MAX_ROWS
+            )
+            self.assertEqual(modal.countlabel.content, f"{total} modules")
+            self.assertEqual(modal.index, 0)
+            self.assertEqual(modal.listwidget.index, 0)
+
+            modal._move(TopModuleScreen.MAX_ROWS + 10)
+            await pilot.pause()
+
+            self.assertEqual(modal.index, TopModuleScreen.MAX_ROWS + 10)
+            self.assertGreater(modal._wstart, 0)
+            self.assertEqual(
+                modal.listwidget.index, modal.index - modal._wstart
+            )
+            await pilot.press("enter")
+            await _wait_for(
+                pilot,
+                lambda: app.elaborating is None and app.design.top == target,
+            )
+
+        self.assertEqual(calls, [target])
+        self.assertEqual(app.design.top, target)
+        self.assertEqual(app.title, f"tren: {target}")
+
+    async def test_a_click_moves_only_and_enter_switches(self) -> None:
+        old = Design(
+            top="top",
+            scopes=(
+                Scope(name="top", module="top"),
+                Scope(name="shared", module="shared"),
+                Scope(name="core", module="core"),
+            ),
+        )
+        new = Design(
+            top="core",
+            scopes=(Scope(name="core", module="core"),),
+        )
+        current = Manifest(sources=("a.sv",), top="top", name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        app.notify = lambda message, **kwargs: None
+        calls: list[str] = []
+
+        def fake(manifest: Manifest, warnings_out: list[str]) -> Design:
+            calls.append(manifest.top)
+            return new
+
+        app.elaborator = fake
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await _wait_for(pilot, lambda: app._top_switch is not None)
+            modal = app._top_switch
+            assert isinstance(modal, TopModuleScreen)
+            item = modal.listwidget.children[2]
+            modal.on_list_view_selected(
+                ListView.Selected(modal.listwidget, item, 2)
+            )
+            await pilot.pause()
+
+            self.assertEqual(modal.index, 2)
+            self.assertEqual(modal.listwidget.index, 2)
+            self.assertEqual(calls, [])
+            self.assertIs(app.design, old)
+
+            await pilot.press("enter")
+            await _wait_for(
+                pilot, lambda: app.elaborating is None and app.design is new
+            )
+
+        self.assertEqual(calls, ["core"])
+        self.assertEqual(app.design.top, "core")
+
+    async def test_the_initial_cursor_starts_on_the_current_top(self) -> None:
+        old = Design(
+            top="zeta_root",
+            scopes=(
+                Scope(name="alpha_root", module="alpha_root"),
+                Scope(name="zeta_root", module="zeta_root"),
+            ),
+        )
+        current = Manifest(sources=("a.sv",), top="zeta_root", name="live")
+        app = TrenApp(old, settings=Config(), manifest=current)
+        app.notify = lambda message, **kwargs: None
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await _wait_for(pilot, lambda: app._top_switch is not None)
+            modal = app._top_switch
+            assert isinstance(modal, TopModuleScreen)
+            self.assertEqual(
+                modal.rows, ["alpha_root", "zeta_root (current)"]
+            )
+            self.assertEqual(modal.index, 1)
+            self.assertEqual(modal.listwidget.index, 1)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsNone(app._top_switch)
+
+
+@unittest.skipUnless(
+    shutil.which("yosys") and shutil.which("slang-hier") and shutil.which("slang"),
+    "requires the nix dev shell (yosys/slang on PATH)",
+)
+class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    """t switches the demo design to a non-root module with the real tools."""
+
+    async def test_t_switches_to_core_and_elaborates_real_directions(
+        self,
+    ) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        manifest = Manifest.read(repo / "tests" / "rtl" / "demo.manifest.json")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "demo.manifest.json"
+            cache = IrCache(root / "cache", root=repo)
+            initial = elaborate(manifest, repo, cache=cache)
+            app = TrenApp(
+                initial,
+                root=repo,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+                cache=root / "cache",
+            )
+            app.notify = lambda message, **kwargs: None
+
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.title, "tren: top")
+                await pilot.press("t")
+                await _wait_for(pilot, lambda: app._top_switch is not None)
+                modal = app._top_switch
+                assert isinstance(modal, TopModuleScreen)
+                self.assertEqual(
+                    modal.rows,
+                    [
+                        "top (current)",
+                        "alu",
+                        "core",
+                        "sram_stub",
+                    ],
+                )
+                self.assertEqual(modal.modules, ["top", "alu", "core", "sram_stub"])
+                self.assertEqual(modal.index, 0)
+
+                await pilot.press("j")
+                await pilot.press("j")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None and app.design is not initial,
+                )
+
+                self.assertEqual(app.design.top, "core")
+                self.assertEqual(app._selected_scope_path(), "core")
+                self.assertEqual(app.title, "tren: core")
+                top = app.design.scope("core")
+                assert top is not None
+                self.assertEqual(
+                    {port.name: port.direction for port in top.ports},
+                    {"a": "in", "b": "in", "alu_result": "out"},
+                )
+                self.assertEqual(Manifest.read(manifest_path).top, "core")
+
+                retained = app.design.scope("top")
+                assert retained is not None
+                self.assertIsNotNone(_parse_src(retained.src))
+                self.assertEqual(
+                    {port.name: port.direction for port in retained.ports},
+                    {"hi": "in", "lo": "in", "out": "out"},
+                )
+
+                core_design = app.design
+                await pilot.press("t")
+                await _wait_for(pilot, lambda: app._top_switch is not None)
+                again = app._top_switch
+                assert isinstance(again, TopModuleScreen)
+                self.assertEqual(
+                    again.rows,
+                    ["core (current)", "top", "alu", "sram_stub"],
+                )
+                await pilot.press("j")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is not core_design,
+                )
+
+                self.assertEqual(app.design.top, "top")
+                self.assertEqual(app._selected_scope_path(), "top")
+                self.assertEqual(app.title, "tren: top")
+                self.assertEqual(Manifest.read(manifest_path).top, "top")
+
+    async def test_t_switches_a_read_slang_design_to_a_non_root_module(
+        self,
+    ) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        manifest = Manifest.read(
+            repo / "tests" / "sv" / "sv_constructs.manifest.json"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "sv_constructs.manifest.json"
+            cache = IrCache(root / "cache", root=repo)
+            initial = elaborate(manifest, repo, cache=cache)
+            self.assertIn("read_slang", initial.created_by or "")
+            app = TrenApp(
+                initial,
+                root=repo,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+                cache=root / "cache",
+            )
+            app.notify = lambda message, **kwargs: None
+
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                await pilot.press("t")
+                await _wait_for(pilot, lambda: app._top_switch is not None)
+                modal = app._top_switch
+                assert isinstance(modal, TopModuleScreen)
+                self.assertEqual(
+                    modal.rows,
+                    ["sv_constructs (current)", "sv_leaf"],
+                )
+                await pilot.press("j")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is not initial,
+                )
+
+                self.assertEqual(app.design.top, "sv_leaf")
+                self.assertEqual(app._selected_scope_path(), "sv_leaf")
+                leaf = app.design.scope("sv_leaf")
+                assert leaf is not None
+                self.assertTrue(leaf.nets)
+                self.assertIsNotNone(app.design.scope("sv_constructs"))
+                self.assertEqual(Manifest.read(manifest_path).top, "sv_leaf")
 
 
 class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):

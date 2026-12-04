@@ -178,11 +178,13 @@ warnings unchanged, and it never writes the design file.
 - fzf is not on `PATH`, so use `a` to add the file;
 - a rebuild is in flight.
 
-`f` adds source files. It never changes the top module. A single file target
-without `--top` uses `top` as the top module, so pass `--top` with the real
-name before the session starts. A resolved target is written to the manifest
-or design file the session opened, when it has one, so the next `tren open`
-reads the extra source.
+`f` adds source files. It does not change the top module; press `t` to
+switch the top among the modules the opened design declares. A single file
+target without `--top` uses `top` as the top module. The session does not
+open when the file has no module named `top`; pass `--top` with the real
+name before the session starts. A resolved target is written to the
+manifest or design file the session opened, when it has one, so the next
+`tren open` reads the extra source.
 
 `a` and `A` add source files as one batch and rebuild once. `A` falls back to
 the typed `a` input when fzf is absent. `a` also works without fzf: type a
@@ -278,6 +280,23 @@ tren import docs/examples/parameter/param_top.sv --top param_top \
 The `params` field then reads `[["WIDTH", "16"]]`. The elaborator passes the
 override to both backends: slang receives `-G WIDTH=16`, and yosys receives
 `chparam -set WIDTH 16 param_top`.
+
+## Switch the top module
+
+Press `t` to re-elaborate the live design with another declared module as the
+top. The picker lists every declared module. Root modules come first, then the
+other modules in alphabetical order. A root module is a module that no other
+module instantiates. The current top is marked.
+
+The switch runs one whole-design rebuild in the same worker as the other live
+actions. The top stays fixed until you switch it again. A failed rebuild keeps
+the old design, the old manifest and the old top.
+
+The switch keeps a user cut (`X`) whose scope path still exists in the new
+design. It drops a cut whose scope is gone and names the dropped path. A
+non-root module becomes a top at its own module name, with its declared
+parameter defaults. The source set still lists the other modules, so you can
+switch back.
 
 ## Generate from a top-level parameter
 

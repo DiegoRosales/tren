@@ -85,7 +85,9 @@ pip install -e .
 ### Opening a design
 
 Open a source file, a directory, a design file, a Vivado project, or a JSON
-manifest. Pass `--top` when the top module is not named `top`.
+manifest. Pass `--top` when the top module is not named `top`. A single file
+target without `--top` uses `top`; when the file has no module named `top`,
+the session does not open.
 
 ```sh
 tren open path/to/rtl --top my_top
@@ -177,6 +179,7 @@ pane.
 | `a` | add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once |
 | `A` | pick source files with fzf and add them as one batch (tab adds a file, enter applies; without fzf, opens the a input) |
 | `f` | add the file that declares the selected unresolved scope: pick files and re-elaborate; if the scope stays unresolved, keep or discard the file |
+| `t` | switch the top module: pick from every declared module, roots first, and re-elaborate the whole design |
 | `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |

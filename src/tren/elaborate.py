@@ -185,7 +185,23 @@ def run_slang_hier(manifest: Manifest, root: Path) -> list[dict[str, Any]]:
     return nodes
 
 
-def _slang_read_args(manifest: Manifest, read_flags: tuple[str, ...]) -> list[str]:
+def _top_is_instantiated(hier_nodes: list[dict[str, Any]], top: str) -> bool:
+    """True when the manifest top is a module some other module instantiates.
+
+    slang-hier names a root with ``inst == top``. An instantiated module
+    appears only in the ``module`` field of another node, so it has no root
+    node of its own.
+    """
+    if any(node.get("inst") == top for node in hier_nodes):
+        return False
+    return any(node.get("module") == top for node in hier_nodes)
+
+
+def _slang_read_args(
+    manifest: Manifest,
+    read_flags: tuple[str, ...],
+    top_instantiated: bool = False,
+) -> list[str]:
     """``read_slang`` option arguments, without the source files.
 
     ``--keep-hierarchy`` is the point of this backend: without it sv-elab
@@ -193,6 +209,12 @@ def _slang_read_args(manifest: Manifest, read_flags: tuple[str, ...]) -> list[st
     body-less module as one shared black-box module instead of cloning it per
     instance. The two together give the same scope shape ``read_verilog``
     gives, with module names spelled ``<module>$<instance path>``.
+
+    With ``--keep-hierarchy``, an instantiated module is cloned as
+    ``<module>$<instance path>``, so ``hierarchy -top <module>`` cannot find
+    it. ``--top <module>`` makes read_slang instantiate that module as the
+    plain top instead. Do not pass it for a root: the netlist then keeps every
+    other root, as it does today. The ``-G`` options apply to that top.
 
     TREN reads structure, not a synthesis result. Vivado IP ships simulation
     models with delays and initial blocks, and sv-elab rejects both unless
@@ -209,6 +231,8 @@ def _slang_read_args(manifest: Manifest, read_flags: tuple[str, ...]) -> list[st
         "--ignore-timing",
         "--ignore-initial",
     ]
+    if top_instantiated:
+        args += ["--top", manifest.top]
     for flag in read_flags:
         if flag not in _SLANG_READ_UNSUPPORTED:
             args.append(flag)
@@ -244,9 +268,14 @@ def _yosys_verilog_script(manifest: Manifest, out_json: str) -> str:
 
 
 def _yosys_slang_script(
-    manifest: Manifest, out_json: str, stub_path: str | None = None
+    manifest: Manifest,
+    out_json: str,
+    stub_path: str | None = None,
+    top_instantiated: bool = False,
 ) -> str:
-    parts = _slang_read_args(manifest, manifest.slang_flags)
+    parts = _slang_read_args(
+        manifest, manifest.slang_flags, top_instantiated
+    )
     if stub_path:
         parts.append(stub_path)
     parts.extend(str(source) for source in manifest.sources)
@@ -264,6 +293,8 @@ def run_yosys(
     out_json: str,
     frontend: str | None = None,
     make_stubs: Callable[[], str | None] | None = None,
+    *,
+    top_instantiated: bool = False,
 ) -> str:
     """Netlist for connectivity/boundaries/black-box ports (srcs relative).
 
@@ -276,6 +307,11 @@ def run_yosys(
     instantiated module with no declaration, though, and ``read_verilog``
     has: try ``read_verilog`` first, and fall back to ``read_slang`` only
     when it fails.
+
+    ``top_instantiated`` says the manifest top is not a root. The
+    ``read_slang`` pass then names it with ``--top``, because
+    ``--keep-hierarchy`` clones an instantiated module under its instance
+    path. ``read_verilog`` keeps plain module names and needs no such flag.
 
     ``make_stubs`` writes inferred black-box declarations and returns their
     path. It runs only when the ``read_slang`` attempt starts, so a design
@@ -292,7 +328,9 @@ def run_yosys(
             script = _yosys_verilog_script(manifest, out_json)
         else:
             stub_path = make_stubs() if make_stubs is not None else None
-            script = _yosys_slang_script(manifest, out_json, stub_path)
+            script = _yosys_slang_script(
+                manifest, out_json, stub_path, top_instantiated
+            )
         try:
             _run(["yosys", "-Q", "-p", script], root)
             return name
@@ -636,6 +674,10 @@ def _parse_ast_decls(
         module = _body_module(root_instance) or root_instance.get("name") or ""
         instance = root_instance.get("name") or module
         visit_members(body.get("members"), module, instance)
+        # The instance node carries the module declaration span. Keep it on
+        # the module even when no member owns the exact same source line.
+        if module in decls:
+            decls[module]["src"] = _ast_src(root_instance) or _ast_src(body)
     return decls, generates
 
 
@@ -695,10 +737,28 @@ def _ports_for(mod: dict, decl: dict[str, Any] | None) -> tuple[Port, ...]:
     the declaration is simply the one that stays right when they don't.
 
     Width stays yosys's bit count: it is what the connectivity map indexes.
+    A module the netlist does not hold - an ancestor left behind when a
+    non-root module becomes the top - has no bit count, so the declaration's
+    width is the only one there is.
     """
     ports: list[Port] = []
     decl_ports = (decl or {}).get("ports") or {}
-    for name, p in (mod.get("ports") or {}).items():
+    net_ports = mod.get("ports") or {}
+    if not net_ports:
+        for name, p in decl_ports.items():
+            width = p.get("width")
+            ports.append(
+                Port(
+                    name=name,
+                    direction=p.get("direction") or "unknown",
+                    width=width if isinstance(width, int) else 1,
+                    src=p.get("src"),
+                    type=p.get("type"),
+                    range=p.get("range"),
+                )
+            )
+        return tuple(ports)
+    for name, p in net_ports.items():
         decl_port = decl_ports.get(name) or {}
         direction = decl_port.get("direction") or {
             "input": "in",
@@ -908,6 +968,58 @@ def _parent(path: str) -> str | None:
     return parts[0] if len(parts) == 2 else None
 
 
+def _reroot_at_top(
+    scopes: dict[str, Scope],
+    module_of: dict[str, str],
+    top: str,
+    manifest: Manifest,
+) -> tuple[dict[str, Scope], dict[str, str]]:
+    """Re-root the scope tree when the manifest top is an instantiated module.
+
+    slang-hier walks the design from every module no other module
+    instantiates, so it lists a non-root top only at its instance path. The
+    manifest names a module, not an instance. Promote the shallowest scope of
+    that module to the top path and keep every other scope, so the source set
+    still lists its other declared modules. The promoted root keeps the old
+    parent scope as a separate root with no children.
+
+    The promoted root takes its declaration defaults, not the overrides of the
+    instance it came from, with the manifest's top-level `-G` values applied.
+    """
+    if top in scopes and _parent(top) is None:
+        return scopes, module_of
+    matches = [scope for scope in scopes.values() if scope.module == top]
+    if not matches:
+        return scopes, module_of
+    chosen = min(matches, key=lambda scope: (scope.name.count("."), scope.name))
+    overrides = manifest.params_map()
+    root_params = tuple(
+        replace(
+            param,
+            value=overrides.get(
+                param.name,
+                param.default if param.default is not None else param.value,
+            ),
+        )
+        for param in chosen.params
+    )
+    prefix = chosen.name
+    renamed: dict[str, Scope] = {}
+    renamed_modules: dict[str, str] = {}
+    for name, scope in scopes.items():
+        if name == prefix:
+            new_name = top
+            scope = replace(scope, params=root_params)
+        elif name.startswith(f"{prefix}."):
+            new_name = top + name[len(prefix):]
+        else:
+            new_name = name
+        renamed[new_name] = replace(scope, name=new_name)
+        if name in module_of:
+            renamed_modules[new_name] = module_of[name]
+    return renamed, renamed_modules
+
+
 def build_design(
     manifest: Manifest,
     hier_nodes: list[dict[str, Any]],
@@ -941,7 +1053,11 @@ def build_design(
             ports=_ports_for(mod, decl),
             nets=_nets_for(mod, decl),
             cells=_cells_for(mod, netlist["modules"]),
-            src=((mod.get("attributes") or {}).get("src") or node.get("file")),
+            src=(
+                (mod.get("attributes") or {}).get("src")
+                or (decl or {}).get("src")
+                or node.get("file")
+            ),
             blackbox_attr=bool(decl.get("blackbox")),
         )
 
@@ -994,6 +1110,10 @@ def build_design(
                 src=(cell.get("attributes") or {}).get("src"),
             )
             module_of[child_path] = cell_type
+
+    # A non-root top is listed at its instance path by slang-hier. Rename
+    # that subtree to the module name before the instances are rebuilt.
+    scopes, module_of = _reroot_at_top(scopes, module_of, manifest.top, manifest)
 
     # --- instances: direct child scopes; src = instantiation site ----------
     # The instance's src is the *instantiation in the parent* (the yosys cell
@@ -1138,6 +1258,7 @@ def elaborate(
         f"{len(manifest.sources)} source(s)"
     )
     hier_nodes = run_slang_hier(manifest, root)
+    top_instantiated = _top_is_instantiated(hier_nodes, manifest.top)
     with tempfile.TemporaryDirectory(prefix="tren-elab-") as td:
         ast_path = str(Path(td) / "ast.json")
         run_slang_ast(manifest, root, ast_path)
@@ -1152,6 +1273,7 @@ def elaborate(
             netlist_path,
             frontend,
             _stub_writer(stubs, Path(td), manifest, root, cache, warnings_out),
+            top_instantiated=top_instantiated,
         )
         netlist = json.loads(Path(netlist_path).read_text())
     log.note(f"netlist frontend: read_{used}")

@@ -99,9 +99,15 @@ it when present, and falls back to the typed `a` input when it is absent.
 refuses and names `a`. See
 [advanced usage](advanced_usage.md#resolve-a-black-box-live).
 
+The explorer changes the top module in the session. Press `t` to pick from
+every declared module, roots first, and re-elaborate the whole design. A
+failed rebuild keeps the old top. See
+[advanced usage](advanced_usage.md#switch-the-top-module).
+
 A single file target with no `--top` uses `top` as the top module name. The
-explorer can add source files, but it cannot change the top module. Pass
-`--top` with the real name before the session starts.
+session does not open when the file has no module named `top`; pass `--top`
+with the real name before the session starts. Press `t` to switch the top
+among the modules the opened design declares.
 
 ## `tren import`
 

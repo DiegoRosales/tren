@@ -24,6 +24,7 @@ commits, n/N walk the matches, ctrl+enter selects and closes),
 a add source files as one batch (enter adds a path, enter on an empty line or
 ctrl+enter rebuilds), A pick source files with fzf and add them as one batch,
 f add the file that declares the selected unresolved scope,
+t switch the top module,
 w write the live design as a .tren.toml design file that tren open reopens,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
@@ -177,6 +178,49 @@ def _scope_parent(path: str) -> str | None:
 def _unresolved_scopes(design: Design) -> set[str]:
     """Paths of the scopes the source set does not declare."""
     return {scope.name for scope in design.scopes if scope.unresolved}
+
+
+def _scope_module_name(scope: Scope) -> str | None:
+    """The declared module a scope means, or None for a generate block.
+
+    A real IR scope is one instance path and carries its module name. A
+    generate block carries no module. The hand-written fixture is
+    module-keyed, so a module-less scope with no parent path is its own
+    module rather than a block.
+    """
+    if scope.module is not None:
+        return scope.module
+    if "." in scope.name:
+        return None
+    return scope.name
+
+
+def _top_candidates(design: Design) -> list[str]:
+    """Declared module names a top can switch to, roots first.
+
+    A root is a scope that no other scope contains, the same test
+    `_build_tree` uses. Roots keep their design order. The rest follow in
+    alphabetical order. Generate-block scopes and unresolved scopes are not
+    declarations, so they cannot be a top.
+    """
+    scope_names = {scope.name for scope in design.scopes}
+    roots: list[str] = []
+    modules: list[str] = []
+    seen: set[str] = set()
+    for scope in design.scopes:
+        name = _scope_module_name(scope)
+        if name is None or scope.unresolved:
+            continue
+        if name not in seen:
+            seen.add(name)
+            modules.append(name)
+        if (
+            _scope_parent(scope.name) not in scope_names
+            and name not in roots
+        ):
+            roots.append(name)
+    root_set = set(roots)
+    return roots + sorted(name for name in modules if name not in root_set)
 
 
 def _bit_range(width: int, declared: str | None = None) -> str:
@@ -1068,8 +1112,142 @@ class ResolveKeepScreen(ModalScreen[bool]):
         self.app.action_help_quit()
 
 
+class TopModuleScreen(ModalScreen[str | None]):
+    """Pick the module that becomes the top of the live design.
+
+    The list holds every declared module: the roots first, then the other
+    modules in alphabetical order. A root is a module that no other module
+    instantiates. The current top is marked and starts under the cursor.
+    Enter switches to the highlighted module, and escape closes the screen
+    without a change. A click moves the cursor only; press Enter to switch.
+
+    The list materialises at most `MAX_ROWS` rows at once. Walking past the
+    edge slides the window, and the count label always shows the real total.
+    A ListView is enough, so the screen has no Input.
+
+    `j` and `k` move the cursor like up and down. TrenApp.on_event handles
+    them because the app binds both as priority keys, which would otherwise
+    act on the tree behind the modal.
+    """
+
+    BINDINGS = [
+        # priority: the focused ListView binds enter itself and posts
+        # Selected, so the screen must win the key to switch.
+        Binding("enter", "top_choose", "switch", show=False, priority=True),
+        Binding("escape", "dismiss", "close", show=False),
+        Binding("ctrl+c", "help_quit", "", show=False, system=True),
+    ]
+
+    # Rows the ListView materialises. One ListItem per declared module costs
+    # about 0.5 ms, so a large design is a window over the absolute rows.
+    MAX_ROWS = 200
+
+    def __init__(self, modules: list[str], current: str) -> None:
+        super().__init__()
+        self.modules = list(modules)
+        self.current = current
+        self.rows = [
+            f"{name} (current)" if name == current else name
+            for name in self.modules
+        ]
+        self._cursor = (
+            self.modules.index(current) if current in self.modules else 0
+        )
+        self._wstart = _window_start(
+            self._cursor, len(self.rows), self.MAX_ROWS
+        )
+        self._shown = self.rows[self._wstart : self._wstart + self.MAX_ROWS]
+
+    @property
+    def index(self) -> int:
+        """The highlighted row, as an absolute index into `modules`."""
+        return self._cursor
+
+    def _set_index(self, index: int) -> None:
+        if not self.rows:
+            self._cursor = 0
+            self._wstart = 0
+            self._shown = []
+            return
+        index = max(0, min(index, len(self.rows) - 1))
+        self._cursor = index
+        want = _window_start(index, len(self.rows), self.MAX_ROWS)
+        widget = getattr(self, "listwidget", None)
+        if want != self._wstart:
+            self._wstart = want
+            self._shown = self.rows[want : want + self.MAX_ROWS]
+            if widget is not None:
+                widget.clear()
+                widget.extend(
+                    ListItem(Static(row)) for row in self._shown
+                )
+        if widget is not None:
+            widget.index = self._cursor - self._wstart
+
+    def _render_count(self) -> None:
+        total = len(self.rows)
+        noun = "module" if total == 1 else "modules"
+        self.countlabel.update(f"{total} {noun}")
+
+    def compose(self) -> ComposeResult:
+        total = len(self.rows)
+        noun = "module" if total == 1 else "modules"
+        with Vertical():
+            yield Label("Switch the top module", id="top-title")
+            yield Label(f"{total} {noun}", id="top-count")
+            yield ListView(
+                *(ListItem(Static(row)) for row in self._shown),
+                id="top-modules",
+            )
+            yield Label(
+                "up/down or j/k: move; enter: re-elaborate this module as "
+                "the top; escape: close",
+                id="top-hint",
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._app = self.app  # type: ignore[assignment]
+        self._app._top_switch = self  # type: ignore[attr-defined]
+        self.countlabel = self.query_one("#top-count", Label)
+        self.listwidget = self.query_one("#top-modules", ListView)
+        self.listwidget.styles.height = "1fr"
+        self._render_count()
+        self._set_index(self._cursor)
+        self.listwidget.focus()
+
+    def on_unmount(self) -> None:
+        self._app._top_switch = None  # type: ignore[attr-defined]
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        """A click moves the cursor only; Enter is the only switch key."""
+        self._set_index(self._wstart + event.index)
+
+    def _move(self, delta: int) -> None:
+        if not self.modules:
+            self.app.bell()
+            return
+        self._set_index((self._cursor + delta) % len(self.modules))
+
+    def action_top_prev(self) -> None:
+        self._move(-1)
+
+    def action_top_next(self) -> None:
+        self._move(1)
+
+    def action_top_choose(self) -> None:
+        if not self.modules:
+            self.dismiss(None)
+            return
+        self.dismiss(self.modules[self._cursor])
+
+    def action_help_quit(self) -> None:
+        """Ctrl+C: run the app's system quit hint over the picker."""
+        self.app.action_help_quit()
+
+
 class TrenApp(App[None]):
-    TITLE = "tren (textual)"
+    TITLE = "tren"
     BINDINGS = [
         Binding("1", "select_pane_tree", "tree", priority=True),
         Binding("2", "select_pane_source", "source", priority=True),
@@ -1105,6 +1283,7 @@ class TrenApp(App[None]):
         Binding("a", "add_sources", "add sources", priority=True),
         Binding("A", "add_sources_fzf", "pick sources", priority=True),
         Binding("f", "resolve", "resolve box", priority=True),
+        Binding("t", "switch_top", "switch top", priority=True),
         Binding("w", "save_design", "write design file", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
@@ -1132,6 +1311,10 @@ class TrenApp(App[None]):
         project = getattr(self, "project", None)
         if project is not None:
             self.project = replace(project, design=design)
+
+    def _update_title(self) -> None:
+        """Name the live top in the terminal title."""
+        self.title = f"tren: {self.design.top}"
 
     def set_design(
         self, design: Design, *, manifest: Manifest | None = None
@@ -1254,6 +1437,8 @@ class TrenApp(App[None]):
         self._design_file: "DesignFileScreen | None" = None
         # the f keep/discard question when it is on screen
         self._resolve: "ResolveKeepScreen | None" = None
+        # the t top-module picker when it is on screen
+        self._top_switch: "TopModuleScreen | None" = None
         # The finder's index is an O(scopes) walk of the IR; build it on the
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
@@ -1484,6 +1669,7 @@ class TrenApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._update_title()
         self._tree_widget = self.query_one("#tree")
         if self._settings.hierarchy_enabled:
             self._row_colors = resolve_row_colors(
@@ -3398,7 +3584,11 @@ class TrenApp(App[None]):
                 markup=False,
             )
             return None
-        if self._resolve is not None or self._add is not None:
+        if (
+            self._resolve is not None
+            or self._add is not None
+            or self._top_switch is not None
+        ):
             self.bell()
             return None
         project = self.project
@@ -3488,6 +3678,7 @@ class TrenApp(App[None]):
             self._resolve is not None
             or self._add is not None
             or self._design_file is not None
+            or self._top_switch is not None
         ):
             self.bell()
             return None
@@ -3633,6 +3824,108 @@ class TrenApp(App[None]):
 
         self.elaborate_candidate(candidate, on_success=commit)
 
+    def _switchable_project(self) -> Project | None:
+        """The project a switch-top action can use; notify when it cannot start.
+
+        A rebuild in flight owns the design and the manifest, so a second one
+        would race it. An open modal owns the screen and the keys. A
+        design-only app has no manifest to change its top.
+        """
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return None
+        if (
+            self._resolve is not None
+            or self._add is not None
+            or self._design_file is not None
+            or self._search is not None
+            or self._cheat is not None
+            or self._top_switch is not None
+        ):
+            self.bell()
+            return None
+        project = self.project
+        if project is None:
+            self.notify(
+                "no manifest for this design; cannot switch the top",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return None
+        return project
+
+    def action_switch_top(self) -> None:
+        """t: re-elaborate the live design with another declared module as top.
+
+        The picker lists every declared module, roots first. The chosen
+        module becomes the manifest top and the design is rebuilt once in the
+        shared elaboration worker. A failed rebuild keeps the old design,
+        manifest, top, selection and cuts.
+        """
+        project = self._switchable_project()
+        if project is None:
+            return
+        modules = _top_candidates(project.design)
+        if not modules:
+            self.notify(
+                "no declared modules; cannot switch the top",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        screen = TopModuleScreen(modules, project.design.top)
+        self._top_switch = screen
+        self.push_screen(screen, self._top_switch_chosen)
+
+    def _top_switch_chosen(self, name: str | None) -> None:
+        """Rebuild with the chosen top, or keep the live design."""
+        project = self.project
+        if name is None or project is None:
+            return
+        if name == project.design.top:
+            return
+        candidate = replace(project.manifest, top=name)
+
+        def commit(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
+            self.set_design(design, manifest=manifest)
+            scope_names = {scope.name for scope in design.scopes}
+            dropped = sorted(
+                path for path in self._user_cut if path not in scope_names
+            )
+            self._user_cut.difference_update(dropped)
+            self._write_manifest(manifest)
+            self._select_path(design.top)
+            self._update_title()
+            self._refresh_status()
+            if dropped:
+                noun = "cut" if len(dropped) == 1 else "cuts"
+                self.notify(
+                    f"dropped {noun} with no scope in the new design: "
+                    + ", ".join(dropped),
+                    title="cut dropped",
+                    severity="warning",
+                    timeout=8,
+                    markup=False,
+                )
+            self.notify(
+                f"top is now {design.top}",
+                title="top switched",
+                timeout=6,
+                markup=False,
+            )
+            return True
+
+        self.elaborate_candidate(candidate, on_success=commit)
+
     def _design_project(self) -> Project | None:
         """The project a write-design-file action can use; notify when not.
 
@@ -3648,7 +3941,11 @@ class TrenApp(App[None]):
                 markup=False,
             )
             return None
-        if self._design_file is not None or self._resolve is not None:
+        if (
+            self._design_file is not None
+            or self._resolve is not None
+            or self._top_switch is not None
+        ):
             self.bell()
             return None
         project = self.project
@@ -3914,6 +4211,22 @@ class TrenApp(App[None]):
             ):
                 event.stop()
                 return
+            # The top-module picker has no Input and a ListView would handle
+            # up/down itself. Route them here with j/k so one index moves and
+            # the app priority bindings never page the tree behind the modal.
+            top_switch = self._top_switch
+            if top_switch is not None and self.screen is top_switch:
+                if event.key in ("j", "down"):
+                    top_switch.action_top_next()
+                    event.stop()
+                    return
+                if event.key in ("k", "up"):
+                    top_switch.action_top_prev()
+                    event.stop()
+                    return
+                if event.key not in ("enter", "escape", "ctrl+c"):
+                    event.stop()
+                    return
             search = self._search
             if search is not None and getattr(search, "_committed", False):
                 if event.key == "slash":

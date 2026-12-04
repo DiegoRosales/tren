@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 678 tests.
+Pure Python plus `make -n` dry runs of the Makefile. 691 tests.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.
@@ -107,6 +107,19 @@ a fixed picker, and asserts that `u_memory` starts unresolved with unknown
 directions and ends resolved with `in`/`out` directions. That test pins the
 action wiring.
 
+`TopSwitchAcceptanceTests` in the same file covers `t` end to end. It opens
+the demo, switches to `core` through the real backends, asserts that `core`
+becomes the design top with real `in`/`out` directions and its own tree, then
+switches back to `top`. A non-root top makes the elaborator re-root the
+scope subtree at the module name, so the manifest top and the tree agree.
+
+The same class covers the read_slang path. It opens
+`tests/sv/sv_constructs.sv` (the netlist falls back to read_slang), switches
+to the non-root `sv_leaf`, and asserts that `sv_leaf` becomes the top with
+nets of its own while `sv_constructs` stays listed. read_slang receives
+`--top sv_leaf`; without it `--keep-hierarchy` names the module only under its
+instance path, and `hierarchy -top sv_leaf` fails.
+
 The elaboration test for the tracked `resolve-black-box` example,
 `ExampleElaborationTests.test_resolve_black_box_example` in
 `tests/test_docs.py`, pins the example's unresolved and resolved IR states. It
@@ -176,7 +189,8 @@ rather than screenshots, so they are deterministic and CI-safe. Their blind
 spot: they don't prove *rendering* - see layer 4.
 
 The `f` live-resolution flow is also driven with Pilot in
-`tests/test_tui.py` (`ResolveScopeTests`). That file runs in `make test`
+`tests/test_tui.py` (`ResolveScopeTests`), and the `t` top switch in
+`TopSwitchTests` and `TopSwitchAcceptanceTests`. That file runs in `make test`
 (layer 1), not in the two drives.
 
 ### Layer 4 - real terminal (`make roundtrip`, `make pane-cue`)
@@ -314,6 +328,7 @@ ceremony:
 | a new IR field | nothing to remember - `ir.schema_id()` invalidates caches from its layout. Changing what an *existing* field means is the exception: bump `ir.SCHEMA_VERSION` | `make test` |
 | binding / navigation / pane | update Pilot drives, user guide, AGENTS gotchas; a key map change also runs `make guide` so the README table and the `?` cheatsheet (one list in `tren/keys.py`) cannot drift | `make check` + `make roundtrip` (tree/OSC) |
 | trace split (`d` / `L`) | extend the Pilot drive with the split geometry, the boundary descent, the mirrored loads and the single-pane restore; refresh `out/shot*.svg` | `make check` + `make roundtrip` |
+| top switch (`t`) | keep the declared-module order roots-first, re-check the non-root re-root with the real backends, and re-check the read_slang `--top` path on `tests/sv/sv_constructs.sv` | `make check` |
 | pane styling / anything the Tree renders | assert the style in the drives **and** capture a real terminal | `make check` + `make pane-cue` |
 | elaborator / CLI / importers | extend acceptance, re-run on demo + an HLS block | `make check` + `make hls-elaborate BLOCK=...` |
 | a new `slang_flags` / `yosys_flags` in the manifest | update argv-construction tests, re-run on the zybo reference design | `make check` + elaborate the zybo manifest under `.#tren-yosys-src` |

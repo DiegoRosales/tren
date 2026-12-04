@@ -279,13 +279,13 @@ class Design:
 # Schema identity (what makes a cached blob stale)
 # --------------------------------------------------------------------------
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 """Bump by hand when the *meaning* of an unchanged field changes.
 
 The structural fingerprint below catches added/renamed/retyped fields on its
 own. It cannot see a change in what a field already spelled the same way now
-holds — e.g. `Port.type` switching from 'logic [31:0]' to a canonical form.
-Those need a bump here.
+holds - e.g. `Port.type` switching from 'logic [31:0]' to a canonical form, or
+`Scope.name` re-rooting at a non-root top module. Those need a bump here.
 """
 
 

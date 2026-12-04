@@ -34,6 +34,7 @@ from tren.elaborate import (  # noqa: E402
     _net_type_string,
     _nets_for,
     _parse_ast_decls,
+    _ports_for,
     _src_pos,
     _tool_diagnostics,
     _type_range,
@@ -285,6 +286,40 @@ class FrontendSelectionTests(unittest.TestCase):
         # a read_verilog-only flag must not reach it either
         self.assertNotIn("-nolatches", script)
         self.assertNotIn("chparam", script)
+        # a root needs no --top: keep every other root in the netlist
+        self.assertNotIn("--top", script)
+
+    def test_slang_script_names_an_instantiated_top(self) -> None:
+        import tren.elaborate as elab
+
+        manifest = Manifest(
+            sources=("tests/rtl/demo.sv",),
+            top="core",
+            frontend="slang",
+            params=(("WIDTH", "16"),),
+        )
+        scripts: list[str] = []
+
+        def fake_run(cmd, cwd):
+            scripts.append(cmd[3])
+            return ""
+
+        original = elab._run
+        try:
+            elab._run = fake_run
+            used = run_yosys(
+                manifest,
+                REPO,
+                "/tmp/netlist.json",
+                top_instantiated=True,
+            )
+        finally:
+            elab._run = original
+        self.assertEqual(used, "slang")
+        script = scripts[0]
+        self.assertIn("--top core", script)
+        self.assertIn("-G WIDTH=16", script)
+        self.assertIn("hierarchy -top core; proc;", script)
 
     def test_slang_script_carries_slang_flags_defines_and_params(self) -> None:
         _, scripts = self._run_with(failing="read_verilog")
@@ -848,6 +883,19 @@ class SlangOverlayUnitTests(unittest.TestCase):
         self.assertIsNone(_type_range({"kind": "ScalarType", "name": "logic"}))
         self.assertIsNone(_type_range({**packed, "range": ""}))
         self.assertIsNone(_type_range(None))
+
+    def test_ports_for_falls_back_to_the_declaration(self) -> None:
+        decl = {
+            "ports": {
+                "a": {"direction": "in", "width": 8, "type": "logic [7:0]"},
+                "y": {"width": 8},
+            }
+        }
+        ports = {port.name: port for port in _ports_for({}, decl)}
+        self.assertEqual(ports["a"].direction, "in")
+        self.assertEqual(ports["a"].width, 8)
+        self.assertEqual(ports["y"].direction, "unknown")
+        self.assertEqual(ports["y"].width, 8)
 
     def test_nets_for_reads_the_declared_type_and_range(self) -> None:
         mod = {"netnames": {

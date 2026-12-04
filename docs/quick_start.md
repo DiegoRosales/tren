@@ -88,10 +88,12 @@ keep-or-discard prompt. Press `enter` to keep the added file, or `escape` to
 discard it. A discard leaves the design, the manifest, and the warnings
 unchanged.
 
-`f` adds source files. It cannot change the top module. A single file target
-without `--top` uses `top` as the top module, so pass `--top` with the real
-name. A successful `f` or `a` runs one whole-design elaboration, so a large
-design takes the full rebuild time.
+`f` adds source files. It does not change the top module; press `t` to
+switch the top among the modules the opened design declares. A single file
+target without `--top` uses `top` as the top module. The session does not
+open when the file has no module named `top`; pass `--top` with the real
+name before the session starts. A successful `f` or `a` runs one
+whole-design elaboration, so a large design takes the full rebuild time.
 
 ## Open a Vivado project
 
