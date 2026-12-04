@@ -12,7 +12,7 @@ repository root.
 | `generate/` | `tren open docs/examples/generate/design.tren.toml` | A design file whose top-level parameter selects the generated lanes. |
 | `parameter/` | `tren open docs/examples/parameter/design.tren.toml` | A design file with a top-level parameter override. |
 | `unresolved-module/` | `tren open docs/examples/unresolved-module/memory_top.sv --top memory_top` | A memory instance with no module declaration. Its row is red, and its pin directions are unknown. |
-| `resolve-black-box/` | `tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top` | An unresolved memory instance and the second file that declares it. Press `f`, pick the second file, and the row stops being red. |
+| `resolve-black-box/` | `tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top` | An unresolved memory instance and the second file that declares it. Press `f`, type the second path, and the row stops being red. |
 | `vivado/` | `tren open docs/examples/vivado/project.xpr` | A Vivado project with a DesignSrcs FileSet and a TopModule. |
 
 The one-file, multi-file, unresolved-module and resolve-black-box examples
@@ -30,9 +30,10 @@ The pin directions read `unknown` because no declaration provides them.
 
 The resolve-black-box example puts `ram_model.sv` beside the same unresolved
 top. The command imports only `memory_top.sv`, so the design starts
-unresolved. Select `u_memory` and press `f`. Pick
-`docs/examples/resolve-black-box/ram_model.sv` in fzf and press enter. TREN
-re-elaborates the design, and the row gains a declaration and real pin
+unresolved. Select `u_memory` and press `f`. Type
+`docs/examples/resolve-black-box/ram_model.sv` and press enter, then press
+ctrl+enter to commit the batch. Press `F` to pick the file in fzf instead.
+TREN re-elaborates the design, and the row gains a declaration and real pin
 directions.
 
 See [Quick start](../quick_start.md) for a walkthrough and

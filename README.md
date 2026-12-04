@@ -40,10 +40,10 @@ Install the tools with your system package manager or build them from their
 source repositories. The Nix flake provides a development shell with the
 required versions.
 
-`A` and `f` use `fzf` to pick source files. Without `fzf`, `A` opens the
-typed `a` input instead, and `f` refuses and names `a` as the way to add the
-file. Inside the `a` input, `ctrl+f` opens the same picker and adds the
-selected files to the pending batch.
+`A` and `F` use `fzf` to pick source files. `a` and `f` take typed paths
+instead. Without `fzf`, `A` and `F` open the typed input and say why. Inside
+the `a` or `f` input, `ctrl+f` opens the same picker and adds the selected
+files to the pending batch.
 
 For a local checkout, run the example from the repository root:
 
@@ -178,7 +178,8 @@ pane.
 | `/` | open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump) |
 | `a` | add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once |
 | `A` | pick source files with fzf and add them as one batch (tab adds a file, enter applies; without fzf, opens the a input) |
-| `f` | add the file that declares the selected unresolved scope: pick files and re-elaborate; if the scope stays unresolved, keep or discard the file |
+| `f` | type the path of the files that declare the selected unresolved scope: enter adds each path, then ctrl+enter re-elaborates once; if the scope stays unresolved, keep or discard the files |
+| `F` | pick the files that declare the selected unresolved scope with fzf and re-elaborate (tab adds a file, enter applies; without fzf, opens the f input) |
 | `t` | switch the top module: pick from every declared module, roots first, and re-elaborate the whole design |
 | `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens |
 | `y` | yank the selection through the current path format and clipboard provider |

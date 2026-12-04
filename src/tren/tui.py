@@ -23,7 +23,8 @@ line numbers, y yank,
 commits, n/N walk the matches, ctrl+enter selects and closes),
 a add source files as one batch (enter adds a path, enter on an empty line or
 ctrl+enter rebuilds), A pick source files with fzf and add them as one batch,
-f add the file that declares the selected unresolved scope,
+f type the path of the files that declare the selected unresolved scope,
+F pick those files with fzf,
 t switch the top module,
 w write the live design as a .tren.toml design file that tren open reopens,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
@@ -808,6 +809,10 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
     accepted. A path resolves from the session root, and ``~`` is accepted.
     The error under the input names the reason a path was rejected, so the
     user can correct it without guessing.
+
+    A resolve action reuses this screen through ``target``: the title and the
+    hint name the module the batch must declare. The path, ctrl+f and commit
+    rules stay the same, so ``f`` and ``a`` accept a batch in one way.
     """
 
     BINDINGS = [
@@ -816,26 +821,40 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
         Binding("escape", "dismiss", "close", show=False),
     ]
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, target: str | None = None) -> None:
         super().__init__()
         self.root = root
+        self.target = target
         self.pending: list[Path] = []
+
+    def _title(self) -> str:
+        if self.target is None:
+            return "Add source files"
+        return f"Add the sources that declare {self.target}"
+
+    def _hint(self) -> str:
+        hint = (
+            "enter: add the path; ctrl+f: pick files with fzf; "
+            "enter on an empty line or ctrl+enter: commit the batch; "
+            "escape: close"
+        )
+        if self.target is None:
+            return hint
+        return (
+            f"{hint}\n"
+            f"if {self.target} stays unresolved, keep or discard the batch"
+        )
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("Add source files", id="add-title")
+            yield Label(self._title(), id="add-title")
             yield Input(
                 placeholder="path to a .sv or .v file",
                 id="add-input",
             )
             yield Label("", id="add-error")
             yield Static("", id="add-pending")
-            yield Label(
-                "enter: add the path; ctrl+f: pick files with fzf; "
-                "enter on an empty line or ctrl+enter: commit the batch; "
-                "escape: close",
-                id="add-hint",
-            )
+            yield Label(self._hint(), id="add-hint")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1283,6 +1302,7 @@ class TrenApp(App[None]):
         Binding("a", "add_sources", "add sources", priority=True),
         Binding("A", "add_sources_fzf", "pick sources", priority=True),
         Binding("f", "resolve", "resolve box", priority=True),
+        Binding("F", "resolve_fzf", "resolve box with fzf", priority=True),
         Binding("t", "switch_top", "switch top", priority=True),
         Binding("w", "save_design", "write design file", priority=True),
         Binding("y", "yank", "yank", priority=True),
@@ -3660,7 +3680,7 @@ class TrenApp(App[None]):
         self._add_sources_chosen(paths)
 
     def _resolvable_project(self) -> Project | None:
-        """The project an f action can change; notify when it cannot start.
+        """The project an f/F action can change; notify when it cannot start.
 
         A rebuild in flight owns the design and the manifest, so a second
         action would race it. An open modal owns the screen. A design-only
@@ -3693,66 +3713,96 @@ class TrenApp(App[None]):
             return None
         return project
 
-    def action_resolve(self) -> None:
-        """f: add the file that declares the selected unresolved scope.
+    def _resolve_target(self, key: str) -> tuple[Project, str, str] | None:
+        """The selected scope an f/F action resolves; notify when it cannot start.
 
-        The picker selects the file. The candidate is rebuilt in the same
-        worker as every other live elaboration. The scope path decides
-        success: a resolved target is committed at once, and a target that is
-        still unresolved asks whether to keep the file.
+        ``key`` names the pressed binding in every message, so the text points
+        at the key the user chose. The checks run before any path input opens.
         """
         project = self._resolvable_project()
         if project is None:
-            return
+            return None
         scope = self._scope_data(None)
         if scope is None:
             self.notify(
-                "f needs a selected unresolved scope",
+                f"{key} needs a selected unresolved scope",
                 severity="warning",
                 timeout=6,
                 markup=False,
             )
-            return
+            return None
         path = scope.name
         module = scope.module or scope.name
         if path in self._user_cut:
             self.notify(
-                "f does not resolve a user cut; press X to restore it",
+                f"{key} does not resolve a user cut; press X to restore it",
                 severity="warning",
                 timeout=6,
                 markup=False,
             )
-            return
+            return None
         if scope.blackbox_attr:
             self.notify(
-                "f does not resolve a black box",
+                f"{key} does not resolve a black box",
                 severity="warning",
                 timeout=6,
                 markup=False,
             )
-            return
+            return None
         if not scope.unresolved:
             self.notify(
-                "f resolves only an unresolved scope",
+                f"{key} resolves only an unresolved scope",
                 severity="warning",
                 timeout=6,
                 markup=False,
             )
+            return None
+        return project, path, module
+
+    def action_resolve(self) -> None:
+        """f: type the files that declare the selected unresolved scope.
+
+        The typed input takes a batch, the same as ``a``. The candidate is
+        rebuilt in the shared worker. A resolved target is committed at once,
+        and a target that stays unresolved asks whether to keep the files.
+        """
+        target = self._resolve_target("f")
+        if target is None:
             return
+        project, path, module = target
+        self.push_screen(
+            AddSourcesScreen(project.root, target=module),
+            partial(self._resolve_chosen, path=path, module=module),
+        )
+
+    def action_resolve_fzf(self) -> None:
+        """F: pick the files that declare the selected unresolved scope with fzf.
+
+        fzf is optional. Without it the action opens the typed ``f`` input and
+        says why. The picker returns None when the user aborts.
+        """
+        target = self._resolve_target("F")
+        if target is None:
+            return
+        project, path, module = target
         if fzf_path() is None:
             self.notify(
-                "fzf not found; use a to add the file",
+                "fzf not found; F opens the typed input, the same as f",
                 title="picker unavailable",
                 severity="warning",
                 timeout=8,
                 markup=False,
+            )
+            self.push_screen(
+                AddSourcesScreen(project.root, target=module),
+                partial(self._resolve_chosen, path=path, module=module),
             )
             return
         try:
             paths = self._pick_sources(project.root)
         except PickerError as exc:
             self.notify(
-                f"{exc}; use a to add the file",
+                f"{exc}; press f to type paths",
                 title="picker failed",
                 severity="error",
                 timeout=8,
@@ -3769,6 +3819,23 @@ class TrenApp(App[None]):
                 markup=False,
             )
             return
+        self._resolve_batch(paths, path=path, module=module)
+
+    def _resolve_chosen(
+        self, paths: list[Path] | None, *, path: str, module: str
+    ) -> None:
+        """Add the batch the typed resolve input returned.
+
+        None or an empty batch aborts.
+        """
+        if paths is None or not paths:
+            return
+        self._resolve_batch(paths, path=path, module=module)
+
+    def _batch_candidate(
+        self, project: Project, paths: list[Path]
+    ) -> Manifest | None:
+        """Merge one batch into the manifest; notify each rejected source."""
         warnings: list[str] = []
         candidate = add_sources(
             project.manifest, paths, root=project.root, warnings_out=warnings
@@ -3788,8 +3855,26 @@ class TrenApp(App[None]):
                 timeout=6,
                 markup=False,
             )
+            return None
+        return candidate
+
+    def _resolve_batch(
+        self, paths: list[Path], *, path: str, module: str
+    ) -> None:
+        """Add one batch and rebuild once; the target decides the commit.
+
+        A batch that resolves the target is committed at once. A target that
+        stays unresolved opens the keep/discard question, so the user decides
+        whether the files stay. The live design and manifest do not change
+        while the question is open.
+        """
+        project = self.project
+        if project is None:
             return
-        files = tuple(str(path) for path in paths)
+        candidate = self._batch_candidate(project, paths)
+        if candidate is None:
+            return
+        files = tuple(str(item) for item in paths)
 
         def commit(
             manifest: Manifest, design: Design, warnings: list[str]
@@ -4027,25 +4112,8 @@ class TrenApp(App[None]):
         if not paths or project is None:
             return
         before = _unresolved_scopes(self.design)
-        warnings: list[str] = []
-        candidate = add_sources(
-            project.manifest, paths, root=project.root, warnings_out=warnings
-        )
-        for warning in warnings:
-            self.notify(
-                warning,
-                title="source not added",
-                severity="warning",
-                timeout=8,
-                markup=False,
-            )
-        if candidate is project.manifest:
-            self.notify(
-                "no source files added",
-                severity="warning",
-                timeout=6,
-                markup=False,
-            )
+        candidate = self._batch_candidate(project, paths)
+        if candidate is None:
             return
         added = len(candidate.sources) - len(project.manifest.sources)
 

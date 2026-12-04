@@ -77,11 +77,12 @@ The top instantiates `ram_model` with no declaration. The tree shows
 `u_memory/!` in red, and the pin directions read `unknown`. The directory
 also holds `ram_model.sv`, but the command imports only the top file.
 
-Select the red scope and press `f`. fzf lists the source files under the
-current directory. Pick `docs/examples/resolve-black-box/ram_model.sv` and
-press enter. TREN re-elaborates the whole design once. The scope now has a
-module declaration, real pin directions, and a normal row. Without fzf, press
-`a`, type the same path, press enter, then press ctrl+enter.
+Select the red scope and press `f`. Type the path
+`docs/examples/resolve-black-box/ram_model.sv` and press enter to add it to the
+batch. Press ctrl+enter to commit the batch. TREN re-elaborates the whole
+design once. The scope now has a module declaration, real pin directions, and
+a normal row. Press `F` to pick the same file in the fzf picker instead.
+Without fzf, `F` opens the typed input that `f` uses.
 
 TREN keeps a resolved target at once. A target that stays unresolved opens a
 keep-or-discard prompt. Press `enter` to keep the added file, or `escape` to

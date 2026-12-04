@@ -100,12 +100,12 @@ The acceptance test creates a child with no module declaration. It checks that
 yosys's connected pin names form a black-box scope with unknown directions.
 The Pilot test checks that the unresolved scope uses the red hierarchy style.
 
-The live-resolution acceptance test, `ResolveActionAcceptanceTests` in
-`tests/test_tui.py`, covers `f` end to end. It copies the unresolved example,
-elaborates it with the real backends, drives `f` through a Pilot session with
-a fixed picker, and asserts that `u_memory` starts unresolved with unknown
-directions and ends resolved with `in`/`out` directions. That test pins the
-action wiring.
+The live-resolution acceptance tests, `ResolveActionAcceptanceTests` in
+`tests/test_tui.py`, cover `f` and `F` end to end. Each test copies the
+unresolved example, elaborates it with the real backends, and drives one key
+through a Pilot session. The `f` test types the path into the batch input; the
+`F` test uses a fixed picker. Both assert that `u_memory` starts unresolved
+with unknown directions and ends resolved with `in`/`out` directions.
 
 `TopSwitchAcceptanceTests` in the same file covers `t` end to end. It opens
 the demo, switches to `core` through the real backends, asserts that `core`
@@ -124,7 +124,7 @@ The elaboration test for the tracked `resolve-black-box` example,
 `ExampleElaborationTests.test_resolve_black_box_example` in
 `tests/test_docs.py`, pins the example's unresolved and resolved IR states. It
 calls `add_sources` and `elaborate` directly, so it does not exercise the `f`
-action.
+or `F` action.
 
 A second tracked fixture, `tests/rtl/ranges.sv`, holds the ranges the demo cannot
 carry - `[7:1]`, `[0:7]`, `[15:8]` - because the drives assert the demo's
@@ -188,10 +188,13 @@ Both assert **observable app state** (labels, focus, traces, yanked strings)
 rather than screenshots, so they are deterministic and CI-safe. Their blind
 spot: they don't prove *rendering* - see layer 4.
 
-The `f` live-resolution flow is also driven with Pilot in
-`tests/test_tui.py` (`ResolveScopeTests`), and the `t` top switch in
-`TopSwitchTests` and `TopSwitchAcceptanceTests`. That file runs in `make test`
-(layer 1), not in the two drives.
+The `f` and `F` live-resolution flows are also driven with Pilot in
+`tests/test_tui.py`. `ResolveScopeTests` covers the typed `f` path, the `F`
+picker path, the no-fzf fallback, the guard notices, and the keep/discard
+prompt. `ResolveActionAcceptanceTests` repeats the two main flows with the
+real backends. The `t` top switch is covered in `TopSwitchTests` and
+`TopSwitchAcceptanceTests`. That file runs in `make test` (layer 1), not in
+the two drives.
 
 ### Layer 4 - real terminal (`make roundtrip`, `make pane-cue`)
 

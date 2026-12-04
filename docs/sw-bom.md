@@ -38,7 +38,7 @@ Versions are what each CLI reports on PATH inside the dev shell.
 | make | 4.4.1 | runs the Makefile targets inside the dev shell |
 | jq | 1.8.2 | dev-shell JSON inspection |
 | rg | 15.2.0 | dev-shell search |
-| fzf | 0.74.5 | optional: source-file picker for A and f, and ctrl+f in a |
+| fzf | 0.74.5 | optional: source-file picker for A and F, and ctrl+f in a and f |
 | tmux | 3.8 | real-terminal OSC 52 and pane-cue verification |
 | python3 | 3.14.8 | the Python interpreter TREN runs on |
 

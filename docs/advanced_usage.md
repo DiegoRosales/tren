@@ -147,9 +147,10 @@ writes a JSON manifest.
 
 ## Resolve a black box live
 
-`f` adds the file that declares the selected unresolved scope. It uses the
-same fzf picker as `A` and the `ctrl+f` option of `a`. `A` opens the picker
-directly. `a` accepts a typed path and offers the picker on `ctrl+f`.
+`f` adds the files that declare the selected unresolved scope. It takes typed
+paths, the same as `a`. `F` picks the files with the fzf picker. `a` also
+accepts a typed path and offers the picker on ctrl+f. `A` opens the picker
+directly. Both `f` and `F` add the batch and re-elaborate once.
 
 The example starts unresolved. Open the top file only:
 
@@ -157,10 +158,11 @@ The example starts unresolved. Open the top file only:
 tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top
 ```
 
-Select `memory_top.u_memory` and press `f`. Pick
-`docs/examples/resolve-black-box/ram_model.sv` in fzf. TREN appends the file
-to the live manifest and elaborates the whole design once. The scope path
-decides the result:
+Select `memory_top.u_memory` and press `f`. Type
+`docs/examples/resolve-black-box/ram_model.sv` and press enter, then press
+ctrl+enter to commit the batch. Press `F` to pick the file in fzf instead.
+TREN appends the files to the live manifest and elaborates the whole design
+once. The scope path decides the result:
 
 - a resolved target is kept at once, and TREN selects the row;
 - a target that stays unresolved opens a keep-or-discard prompt.
@@ -170,13 +172,15 @@ the new source, and the rebuild warnings replace the old ones. `escape`
 discards the files. A discard leaves the live design, the manifest, and the
 warnings unchanged, and it never writes the design file.
 
-`f` refuses these cases, and a notice names the reason:
+`f` and `F` refuse these cases, and a notice names the reason:
 
 - the selected scope is already resolved;
 - the scope is a user cut, so press `X` to restore it;
 - the module carries a `(* blackbox *)` attribute;
-- fzf is not on `PATH`, so use `a` to add the file;
 - a rebuild is in flight.
+
+Without fzf, `F` falls back to the typed input and says why. `f` needs no
+picker.
 
 `f` adds source files. It does not change the top module; press `t` to
 switch the top among the modules the opened design declares. A single file

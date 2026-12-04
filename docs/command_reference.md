@@ -93,10 +93,9 @@ The default `top` is a fallback. Pass `--top` when the root module has
 another name. A Vivado project may record the root in its `TopModule`
 option; the importer uses that value when `--top` is absent.
 
-The explorer adds source files to a live design. `f` needs `fzf`. `A` uses
-it when present, and falls back to the typed `a` input when it is absent.
-`a` works without `fzf`; its `ctrl+f` picker needs it. Without `fzf`, `f`
-refuses and names `a`. See
+The explorer adds source files to a live design. `a` and `f` take typed paths.
+`A` and `F` use fzf when it is present, and fall back to the typed input when
+it is absent. The `ctrl+f` picker inside `a` and `f` needs fzf. See
 [advanced usage](advanced_usage.md#resolve-a-black-box-live).
 
 The explorer changes the top module in the session. Press `t` to pick from

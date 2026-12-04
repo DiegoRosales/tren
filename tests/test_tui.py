@@ -1401,14 +1401,14 @@ def _blackbox_design() -> Design:
 
 
 class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
-    """f: add the file that declares the selected unresolved scope."""
+    """f and F: add the files that declare the selected unresolved scope."""
 
     def _collect(self, app: TrenApp) -> list[tuple[str, dict]]:
         notes: list[tuple[str, dict]] = []
         app.notify = lambda message, **kwargs: notes.append((message, kwargs))
         return notes
 
-    async def test_f_commits_a_file_that_resolves_the_scope(self) -> None:
+    async def test_F_commits_a_file_that_resolves_the_scope(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "ram_model.sv").write_text("")
@@ -1446,7 +1446,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(
                         pilot,
                         lambda: app.elaborating is None and app.design is new,
@@ -1485,6 +1485,76 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                         written.sources, ("top.sv", "ram_model.sv")
                     )
 
+    async def test_f_types_a_path_that_resolves_the_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ram_model.sv").write_text("")
+            old = _add_design(resolved=False)
+            new = _add_design(resolved=True)
+            manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+            manifest_path = root / "manifest.json"
+            calls: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                calls.append(candidate)
+                return new
+
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+            )
+            app.elaborator = fake
+            notes = self._collect(app)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("f")
+                await pilot.pause()
+                modal = app.screen
+                self.assertIsInstance(modal, AddSourcesScreen)
+                assert isinstance(modal, AddSourcesScreen)
+                self.assertIs(app.focused, modal.inputwidget)
+                self.assertEqual(
+                    str(modal.query_one("#add-title").content),
+                    "Add the sources that declare ram_model",
+                )
+
+                await pilot.press(*"ram_model.sv")
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(
+                    modal.pending, [(root / "ram_model.sv").resolve()]
+                )
+
+                await pilot.press("ctrl+enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None and app.design is new,
+                )
+
+                self.assertEqual(len(calls), 1, "one rebuild for the batch")
+                self.assertEqual(
+                    calls[0].sources, ("top.sv", "ram_model.sv")
+                )
+                self.assertIsNone(app._add)
+                self.assertEqual(app._selected_scope_path(), "top.u_ram")
+                self.assertTrue(
+                    any(
+                        message == "resolved ram_model"
+                        for message, _ in notes
+                    ),
+                    notes,
+                )
+                self.assertEqual(
+                    Manifest.read(manifest_path).sources,
+                    ("top.sv", "ram_model.sv"),
+                )
+
     async def test_a_file_that_does_not_resolve_asks_and_enter_keeps_it(
         self,
     ) -> None:
@@ -1509,74 +1579,80 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 manifest=manifest,
                 manifest_path=manifest_path,
             )
-            app.picker = lambda path: [(root / "other.sv").resolve()]
             app.elaborator = fake
             app.last_warnings = ["live warning"]
             notes = self._collect(app)
 
-            with mock.patch(
-                "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
-            ):
-                async with app.run_test(size=(100, 30)) as pilot:
-                    await pilot.pause()
-                    self.assertTrue(app._select_path("top.u_ram"))
-                    await pilot.pause()
-                    await pilot.press("f")
-                    await _wait_for(pilot, lambda: app._resolve is not None)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("f")
+                await pilot.pause()
+                typed = app.screen
+                self.assertIsInstance(typed, AddSourcesScreen)
+                assert isinstance(typed, AddSourcesScreen)
+                self.assertIn(
+                    "ram_model", str(typed.query_one("#add-title").content)
+                )
+                await pilot.press(*"other.sv")
+                await pilot.press("enter")
+                await pilot.press("ctrl+enter")
+                await _wait_for(pilot, lambda: app._resolve is not None)
 
-                    modal = app.screen
-                    self.assertIsInstance(modal, ResolveKeepScreen)
-                    self.assertIs(app._resolve, modal)
-                    assert isinstance(modal, ResolveKeepScreen)
-                    message = str(
-                        modal.query_one("#resolve-message").content
-                    )
-                    self.assertIn(
-                        "ram_model is still unresolved", message
-                    )
-                    self.assertEqual(
-                        str(modal.query_one("#resolve-title").content),
-                        "Keep the added source file?",
-                    )
-                    self.assertIs(app.design, old)
-                    assert app.project is not None
-                    self.assertIs(app.project.manifest, manifest)
-                    self.assertEqual(app.last_warnings, ["live warning"])
-                    self.assertFalse(
-                        any(
-                            kwargs.get("title") == "elaboration warning"
-                            for _, kwargs in notes
-                        ),
-                        notes,
-                    )
+                modal = app.screen
+                self.assertIsInstance(modal, ResolveKeepScreen)
+                self.assertIs(app._resolve, modal)
+                assert isinstance(modal, ResolveKeepScreen)
+                message = str(
+                    modal.query_one("#resolve-message").content
+                )
+                self.assertIn(
+                    "ram_model is still unresolved", message
+                )
+                self.assertEqual(
+                    str(modal.query_one("#resolve-title").content),
+                    "Keep the added source file?",
+                )
+                self.assertIs(app.design, old)
+                assert app.project is not None
+                self.assertIs(app.project.manifest, manifest)
+                self.assertEqual(app.last_warnings, ["live warning"])
+                self.assertFalse(
+                    any(
+                        kwargs.get("title") == "elaboration warning"
+                        for _, kwargs in notes
+                    ),
+                    notes,
+                )
 
-                    await pilot.press("enter")
-                    await _wait_for(pilot, lambda: app._resolve is None)
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app._resolve is None)
 
-                    self.assertEqual(len(calls), 1)
-                    self.assertIs(app.design, new)
-                    self.assertIs(app.project.manifest, calls[0])
-                    self.assertEqual(app.last_warnings, ["candidate warning"])
-                    self.assertEqual(
-                        [
-                            message
-                            for message, kwargs in notes
-                            if kwargs.get("title") == "elaboration warning"
-                        ],
-                        ["candidate warning"],
-                    )
-                    written = Manifest.read(manifest_path)
-                    self.assertEqual(
-                        written.sources, ("top.sv", "other.sv")
-                    )
-                    self.assertTrue(
-                        any(
-                            "kept" in message
-                            and "ram_model is still unresolved" in message
-                            for message, _ in notes
-                        ),
-                        notes,
-                    )
+                self.assertEqual(len(calls), 1)
+                self.assertIs(app.design, new)
+                self.assertIs(app.project.manifest, calls[0])
+                self.assertEqual(app.last_warnings, ["candidate warning"])
+                self.assertEqual(
+                    [
+                        message
+                        for message, kwargs in notes
+                        if kwargs.get("title") == "elaboration warning"
+                    ],
+                    ["candidate warning"],
+                )
+                written = Manifest.read(manifest_path)
+                self.assertEqual(
+                    written.sources, ("top.sv", "other.sv")
+                )
+                self.assertTrue(
+                    any(
+                        "kept" in message
+                        and "ram_model is still unresolved" in message
+                        for message, _ in notes
+                    ),
+                    notes,
+                )
 
     async def test_the_keep_question_uses_the_plural_for_several_files(
         self,
@@ -1612,7 +1688,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(pilot, lambda: app._resolve is not None)
                     modal = app.screen
                     assert isinstance(modal, ResolveKeepScreen)
@@ -1664,7 +1740,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(pilot, lambda: app._resolve is not None)
                     self.assertIs(app.design, old)
                     self.assertEqual(app.last_warnings, ["live warning"])
@@ -1732,7 +1808,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                         await pilot.pause()
                         self.assertTrue(app._select_path("top.u_ram"))
                         await pilot.pause()
-                        await pilot.press("f")
+                        await pilot.press("F")
                         await _wait_for(
                             pilot, lambda: app._resolve is not None
                         )
@@ -1837,6 +1913,41 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             " ".join(message for message, _ in notes),
         )
 
+    async def test_F_keeps_the_same_scope_guards_as_f(self) -> None:
+        async def refusal(design: Design, *, cut: bool) -> str:
+            app = TrenApp(
+                design,
+                root=Path("/project"),
+                settings=Config(),
+                manifest=Manifest(sources=("top.sv",)),
+            )
+            if cut:
+                app._user_cut.add("top.u_ram")
+            picked: list[Path] = []
+            app.picker = lambda path: picked.append(path)
+            notes = self._collect(app)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.pause()
+                await pilot.press("F")
+                await pilot.pause()
+
+                self.assertEqual(picked, [])
+                self.assertIsNone(app._add)
+
+            return " ".join(message for message, _ in notes)
+
+        resolved = await refusal(_add_design(resolved=True), cut=False)
+        self.assertIn("F resolves only an unresolved scope", resolved)
+
+        cut = await refusal(_add_design(resolved=False), cut=True)
+        self.assertIn("F does not resolve a user cut", cut)
+
+        blackbox = await refusal(_blackbox_design(), cut=False)
+        self.assertIn("F does not resolve a black box", blackbox)
+
     async def test_f_needs_a_selection(self) -> None:
         design = Design(
             top="missing",
@@ -1887,7 +1998,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertTrue(app._select_path("top.u_ram"))
                 await pilot.pause()
-                await pilot.press("f")
+                await pilot.press("F")
                 await pilot.pause()
 
                 self.assertIs(app.design, old)
@@ -1918,7 +2029,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertTrue(app._select_path("top.u_ram"))
                 await pilot.pause()
-                await pilot.press("f")
+                await pilot.press("F")
                 await pilot.pause()
 
                 self.assertIs(app.design, old)
@@ -1934,7 +2045,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             notes,
         )
 
-    async def test_f_without_fzf_points_at_a(self) -> None:
+    async def test_F_without_fzf_opens_the_typed_input(self) -> None:
         app = TrenApp(
             _add_design(resolved=False),
             root=Path("/project"),
@@ -1950,14 +2061,21 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertTrue(app._select_path("top.u_ram"))
                 await pilot.pause()
-                await pilot.press("f")
+                await pilot.press("F")
                 await pilot.pause()
 
+                modal = app.screen
+                self.assertIsInstance(modal, AddSourcesScreen)
+                assert isinstance(modal, AddSourcesScreen)
+                self.assertIs(app.focused, modal.inputwidget)
+                self.assertIn(
+                    "ram_model", str(modal.query_one("#add-title").content)
+                )
+
         self.assertEqual(picked, [])
-        self.assertIn(
-            "fzf not found; use a to add the file",
-            " ".join(message for message, _ in notes),
-        )
+        message = " ".join(message for message, _ in notes)
+        self.assertIn("fzf not found", message)
+        self.assertIn("F opens the typed input", message)
 
     async def test_f_refuses_while_elaborating(self) -> None:
         app = TrenApp(
@@ -2018,10 +2136,10 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(pilot, lambda: app._resolve is not None)
 
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await pilot.pause()
 
                     self.assertEqual(len(picked), 1)
@@ -2062,7 +2180,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(pilot, lambda: app._resolve is not None)
                     modal = app.screen
 
@@ -2111,7 +2229,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     self.assertTrue(app._select_path("top.u_ram"))
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press("F")
                     await _wait_for(pilot, lambda: app.elaborating is None)
 
                     self.assertIs(app.design, old)
@@ -2841,12 +2959,9 @@ endmodule
     "requires the nix dev shell (yosys/slang on PATH)",
 )
 class ResolveActionAcceptanceTests(unittest.IsolatedAsyncioTestCase):
-    """The f action resolves an unresolved scope with the real backends."""
+    """The f and F actions resolve an unresolved scope with the real backends."""
 
-    async def test_f_resolves_the_selected_stub_scope(self) -> None:
-        repo = Path(__file__).resolve().parents[1]
-        source = repo / "docs" / "examples" / "unresolved-module" / "memory_top.sv"
-        ram_model = """\
+    RAM_MODEL = """\
 module ram_model
   (input logic clk,
    input logic [7:0] address,
@@ -2855,10 +2970,14 @@ module ram_model
   assign read_data = write_data;
 endmodule
 """
+
+    async def _resolve_flow(self, key: str) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        source = repo / "docs" / "examples" / "unresolved-module" / "memory_top.sv"
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             shutil.copy(source, root / "memory_top.sv")
-            (root / "ram_model.sv").write_text(ram_model)
+            (root / "ram_model.sv").write_text(self.RAM_MODEL)
             manifest = import_sources(
                 [str(root / "memory_top.sv")], root=root, top="memory_top"
             )
@@ -2888,7 +3007,14 @@ endmodule
                         app._select_path("memory_top.u_memory")
                     )
                     await pilot.pause()
-                    await pilot.press("f")
+                    await pilot.press(key)
+                    await pilot.pause()
+                    if key == "f":
+                        modal = app.screen
+                        self.assertIsInstance(modal, AddSourcesScreen)
+                        await pilot.press(*"ram_model.sv")
+                        await pilot.press("enter")
+                        await pilot.press("ctrl+enter")
                     await _wait_for(
                         pilot,
                         lambda: app.elaborating is None
@@ -2929,6 +3055,12 @@ endmodule
                         ),
                         notes,
                     )
+
+    async def test_f_types_a_path_that_resolves_the_stub_scope(self) -> None:
+        await self._resolve_flow("f")
+
+    async def test_F_picks_a_file_that_resolves_the_stub_scope(self) -> None:
+        await self._resolve_flow("F")
 
 
 class TopSwitchTests(unittest.IsolatedAsyncioTestCase):
