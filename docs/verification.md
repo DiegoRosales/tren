@@ -18,7 +18,7 @@ The two rules that shape everything here (AGENTS.md section 4):
 | Layer | What it checks | Where | CI? |
 |---|---|---|---|
 | 1. Unit tests | pure logic: parsers, IR model, yank formats, importer grammar, bit-key handling | `tests/*.py`, `make test` | yes |
-| 2. Elaboration acceptance | yosys + slang-hier + slang against the real pinned tools | `tests/test_elaborate.py` | yes (skips w/o tools) |
+| 2. Elaboration acceptance | yosys + slang-hier + slang against the real pinned tools, including the live black-box resolution | `tests/test_elaborate.py`, `tests/test_docs.py`, `tests/test_tui.py` | yes (skips w/o tools) |
 | 3. Headless UI drives | the real TUI driven by textual Pilot | `test_drive.py`, `make drive` / `drive-real` | yes |
 | 4. Real-terminal round trip | OSC 52 bytes + `$EDITOR` invocation, and the rendered active-pane cue, status path formats, yank marker and tmux provider, on a real terminal | `tools/osc52_roundtrip.sh`, `make roundtrip`, `tools/pane_cue_capture.sh`, `make pane-cue` | no (needs tmux/pty) |
 | 5. Scale / cache profile | lazy-load materialisation + elaboration cache | `tools/profile_1k_scopes.py`, `make profile` | no |
@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 677 tests.
+Pure Python plus `make -n` dry runs of the Makefile. 678 tests.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.
@@ -81,7 +81,8 @@ Pure Python plus `make -n` dry runs of the Makefile. 677 tests.
 The pure tests are skipped-free by design, so they are the project's fastest
 regression net - about 1s for the whole suite in the dev shell.
 
-### Layer 2 - elaboration acceptance (`tests/test_elaborate.py`)
+### Layer 2 - elaboration acceptance (`tests/test_elaborate.py`,
+`ExampleElaborationTests`, `ResolveActionAcceptanceTests`)
 
 Skipped unless `yosys && slang-hier && slang` on PATH (the dev shell provides
 them). Builds the real IR from the *tracked demo RTL* and asserts:
@@ -98,6 +99,19 @@ them). Builds the real IR from the *tracked demo RTL* and asserts:
 The acceptance test creates a child with no module declaration. It checks that
 yosys's connected pin names form a black-box scope with unknown directions.
 The Pilot test checks that the unresolved scope uses the red hierarchy style.
+
+The live-resolution acceptance test, `ResolveActionAcceptanceTests` in
+`tests/test_tui.py`, covers `f` end to end. It copies the unresolved example,
+elaborates it with the real backends, drives `f` through a Pilot session with
+a fixed picker, and asserts that `u_memory` starts unresolved with unknown
+directions and ends resolved with `in`/`out` directions. That test pins the
+action wiring.
+
+The elaboration test for the tracked `resolve-black-box` example,
+`ExampleElaborationTests.test_resolve_black_box_example` in
+`tests/test_docs.py`, pins the example's unresolved and resolved IR states. It
+calls `add_sources` and `elaborate` directly, so it does not exercise the `f`
+action.
 
 A second tracked fixture, `tests/rtl/ranges.sv`, holds the ranges the demo cannot
 carry - `[7:1]`, `[0:7]`, `[15:8]` - because the drives assert the demo's
@@ -160,6 +174,10 @@ fixture (no tools) and real-IR mode. Two flavours:
 Both assert **observable app state** (labels, focus, traces, yanked strings)
 rather than screenshots, so they are deterministic and CI-safe. Their blind
 spot: they don't prove *rendering* - see layer 4.
+
+The `f` live-resolution flow is also driven with Pilot in
+`tests/test_tui.py` (`ResolveScopeTests`). That file runs in `make test`
+(layer 1), not in the two drives.
 
 ### Layer 4 - real terminal (`make roundtrip`, `make pane-cue`)
 
@@ -253,7 +271,7 @@ constant/x-bit quirk now pinned by unit tests.
 | Layer | Cannot catch | Guarded by |
 |---|---|---|
 | 1 | tool-version drift; global refactors; real rendering | layers 2-4; search |
-| 2 | any TUI concern; **state written by an older tren** - every cache test builds its cache in a fresh `TemporaryDirectory`, so a blob from *previous code* was unreachable by construction | `ir.schema_id()` makes the IR shape part of the key; `SchemaInvalidationTests` writes blobs from "another schema" on purpose |
+| 2 | TUI navigation, rendering and autofocus; **state written by an older tren** - every cache test builds its cache in a fresh `TemporaryDirectory`, so a blob from *previous code* was unreachable by construction | `ir.schema_id()` makes the IR shape part of the key; `SchemaInvalidationTests` writes blobs from "another schema" on purpose |
 | 3 | *rendered* terminal output; OSC semantics; autofocus/Enter routing to the real widget tree | SVG export is post-hoc; layer 4 exists for this |
 | 4 | scale; determinism across re-runs | layers 2, 5 |
 | 5 | correctness (numbers only) | layers 1-4 |

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tren.cache import IrCache  # noqa: E402
 from tren.designfile import is_design_file, load_manifest  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
-from tren.importer import import_manifest  # noqa: E402
+from tren.importer import add_sources, import_manifest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -47,6 +47,7 @@ class DocumentationLinkTests(unittest.TestCase):
             "generate",
             "parameter",
             "unresolved-module",
+            "resolve-black-box",
             "vivado",
         ):
             with self.subTest(name=name):
@@ -62,6 +63,7 @@ class DocumentationLinkTests(unittest.TestCase):
             "generate",
             "parameter",
             "unresolved-module",
+            "resolve-black-box",
             "vivado",
         ):
             with self.subTest(name=name):
@@ -265,6 +267,55 @@ class ExampleElaborationTests(unittest.TestCase):
                 "address": ("unknown", 8),
                 "write_data": ("unknown", 32),
                 "read_data": ("unknown", 32),
+            },
+        )
+
+    def test_resolve_black_box_example(self) -> None:
+        manifest, design = self._design(
+            EXAMPLES / "resolve-black-box" / "memory_top.sv", "memory_top"
+        )
+        self.assertEqual(
+            manifest.sources,
+            ("docs/examples/resolve-black-box/memory_top.sv",),
+        )
+        before = design.scope("memory_top.u_memory")
+        assert before is not None
+        self.assertTrue(before.unresolved)
+        self.assertEqual(
+            {port.direction for port in before.ports}, {"unknown"}
+        )
+
+        add_warnings: list[str] = []
+        elaboration_warnings: list[str] = []
+        candidate = add_sources(
+            manifest,
+            [EXAMPLES / "resolve-black-box" / "ram_model.sv"],
+            root=ROOT,
+            warnings_out=add_warnings,
+        )
+        self.assertEqual(
+            candidate.sources,
+            (
+                "docs/examples/resolve-black-box/memory_top.sv",
+                "docs/examples/resolve-black-box/ram_model.sv",
+            ),
+        )
+        self.assertEqual(add_warnings, [])
+        cache = IrCache(Path(self.td.name) / "cache", root=ROOT)
+        resolved = elaborate(
+            candidate, ROOT, cache=cache, warnings_out=elaboration_warnings
+        )
+        self.assertEqual(elaboration_warnings, [])
+        after = resolved.scope("memory_top.u_memory")
+        assert after is not None
+        self.assertFalse(after.unresolved)
+        self.assertEqual(
+            {port.name: port.direction for port in after.ports},
+            {
+                "clk": "in",
+                "address": "in",
+                "write_data": "in",
+                "read_data": "out",
             },
         )
 

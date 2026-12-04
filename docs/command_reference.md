@@ -93,6 +93,16 @@ The default `top` is a fallback. Pass `--top` when the root module has
 another name. A Vivado project may record the root in its `TopModule`
 option; the importer uses that value when `--top` is absent.
 
+The explorer adds source files to a live design. `f` needs `fzf`. `A` uses
+it when present, and falls back to the typed `a` input when it is absent.
+`a` works without `fzf`; its `ctrl+f` picker needs it. Without `fzf`, `f`
+refuses and names `a`. See
+[advanced usage](advanced_usage.md#resolve-a-black-box-live).
+
+A single file target with no `--top` uses `top` as the top module name. The
+explorer can add source files, but it cannot change the top module. Pass
+`--top` with the real name before the session starts.
+
 ## `tren import`
 
 ```text

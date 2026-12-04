@@ -1,7 +1,7 @@
 # Quick start
 
 TREN opens a design as three panes: the scope tree, the focused RTL source,
-and the module I/O. This page opens three of the small designs under
+and the module I/O. This page opens four of the small designs under
 `docs/examples/`. Run every command from the repository root.
 
 ## Requirements
@@ -66,6 +66,32 @@ tren open -f docs/examples/multi-file/alu_top.sv \
 defines a macro before the file that uses it. The importer stores each path
 relative to the current directory and adds the source directories to the
 include path.
+
+## Resolve a black box live
+
+```sh
+tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top
+```
+
+The top instantiates `ram_model` with no declaration. The tree shows
+`u_memory/!` in red, and the pin directions read `unknown`. The directory
+also holds `ram_model.sv`, but the command imports only the top file.
+
+Select the red scope and press `f`. fzf lists the source files under the
+current directory. Pick `docs/examples/resolve-black-box/ram_model.sv` and
+press enter. TREN re-elaborates the whole design once. The scope now has a
+module declaration, real pin directions, and a normal row. Without fzf, press
+`a`, type the same path, press enter, then press ctrl+enter.
+
+TREN keeps a resolved target at once. A target that stays unresolved opens a
+keep-or-discard prompt. Press `enter` to keep the added file, or `escape` to
+discard it. A discard leaves the design, the manifest, and the warnings
+unchanged.
+
+`f` adds source files. It cannot change the top module. A single file target
+without `--top` uses `top` as the top module, so pass `--top` with the real
+name. A successful `f` or `a` runs one whole-design elaboration, so a large
+design takes the full rebuild time.
 
 ## Open a Vivado project
 

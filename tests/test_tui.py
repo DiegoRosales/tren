@@ -135,7 +135,7 @@ class ParseSrcYosysSpanTests(unittest.TestCase):
 
 
 class ParseSrcSlangSpanTests(unittest.TestCase):
-    """slang --ast-json spelling: file:line:col — the trailing field is a
+    """slang --ast-json spelling: file:line:col -- the trailing field is a
     COLUMN. Read as a yosys span it yields the column as the line and leaves
     the line glued to the file name ('tests/rtl/demo.sv:46', 25)."""
 
@@ -143,7 +143,7 @@ class ParseSrcSlangSpanTests(unittest.TestCase):
         self.assertEqual(_parse_src("tests/rtl/demo.sv:46:25"), ("tests/rtl/demo.sv", 46, 46))
 
     def test_generate_scope(self) -> None:
-        # generate scopes carry a slang src too — same trap, different node
+        # generate scopes carry a slang src too -- same trap, different node
         self.assertEqual(_parse_src("tests/rtl/demo.sv:58:42"), ("tests/rtl/demo.sv", 58, 58))
 
     def test_column_is_not_mistaken_for_the_line(self) -> None:
@@ -1363,6 +1363,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             old = _add_design(resolved=False)
             new = _add_design(resolved=True)
             manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+            manifest_path = root / "manifest.json"
             calls: list[Manifest] = []
             picked: list[Path] = []
 
@@ -1375,7 +1376,13 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 warnings_out.append("candidate warning")
                 return new
 
-            app = TrenApp(old, root=root, settings=Config(), manifest=manifest)
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=manifest,
+                manifest_path=manifest_path,
+            )
             app.picker = picker
             app.elaborator = fake
             notes = self._collect(app)
@@ -1420,6 +1427,10 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                             for message, _ in notes
                         ),
                         notes,
+                    )
+                    written = Manifest.read(manifest_path)
+                    self.assertEqual(
+                        written.sources, ("top.sv", "ram_model.sv")
                     )
 
     async def test_a_file_that_does_not_resolve_asks_and_enter_keeps_it(

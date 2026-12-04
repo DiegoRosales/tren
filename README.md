@@ -34,15 +34,16 @@ TREN needs Python 3.11 or newer, plus these tools on `PATH`:
 |---|---|---|
 | `yosys` | 0.70 | <https://github.com/YosysHQ/yosys> |
 | `slang` | 12.0 | <https://github.com/MikePopoloski/slang> |
-| `fzf` | 0.74.5 | <https://github.com/junegunn/fzf> (optional, for the fzf picker) |
+| `fzf` | 0.74.5 | <https://github.com/junegunn/fzf> (optional, for the source pickers) |
 
 Install the tools with your system package manager or build them from their
 source repositories. The Nix flake provides a development shell with the
 required versions.
 
-The `A` key uses `fzf` to select source files in one batch. Without `fzf`,
-`A` opens the typed `a` input instead. Inside the `a` input, `ctrl+f` opens
-the same picker and adds the selected files to the pending batch.
+`A` and `f` use `fzf` to pick source files. Without `fzf`, `A` opens the
+typed `a` input instead, and `f` refuses and names `a` as the way to add the
+file. Inside the `a` input, `ctrl+f` opens the same picker and adds the
+selected files to the pending batch.
 
 For a local checkout, run the example from the repository root:
 

@@ -145,6 +145,50 @@ macros, parameters, top module, frontend, tool flags and black boxes. A
 `--out` name that ends with `.tren.toml` writes a design file. Any other name
 writes a JSON manifest.
 
+## Resolve a black box live
+
+`f` adds the file that declares the selected unresolved scope. It uses the
+same fzf picker as `A` and the `ctrl+f` option of `a`. `A` opens the picker
+directly. `a` accepts a typed path and offers the picker on `ctrl+f`.
+
+The example starts unresolved. Open the top file only:
+
+```sh
+tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top
+```
+
+Select `memory_top.u_memory` and press `f`. Pick
+`docs/examples/resolve-black-box/ram_model.sv` in fzf. TREN appends the file
+to the live manifest and elaborates the whole design once. The scope path
+decides the result:
+
+- a resolved target is kept at once, and TREN selects the row;
+- a target that stays unresolved opens a keep-or-discard prompt.
+
+`enter` keeps the added files. The live design and the manifest then carry
+the new source, and the rebuild warnings replace the old ones. `escape`
+discards the files. A discard leaves the live design, the manifest, and the
+warnings unchanged, and it never writes the design file.
+
+`f` refuses these cases, and a notice names the reason:
+
+- the selected scope is already resolved;
+- the scope is a user cut, so press `X` to restore it;
+- the module carries a `(* blackbox *)` attribute;
+- fzf is not on `PATH`, so use `a` to add the file;
+- a rebuild is in flight.
+
+`f` adds source files. It never changes the top module. A single file target
+without `--top` uses `top` as the top module, so pass `--top` with the real
+name before the session starts. A resolved target is written to the manifest
+or design file the session opened, when it has one, so the next `tren open`
+reads the extra source.
+
+`a` and `A` add source files as one batch and rebuild once. `A` falls back to
+the typed `a` input when fzf is absent. `a` also works without fzf: type a
+path, press enter to add it, then press ctrl+enter to rebuild. A batch can
+resolve several scopes at once.
+
 ## Use a `.f` filelist
 
 TREN still reads a plain `.f` filelist. It lists sources and options, and the
