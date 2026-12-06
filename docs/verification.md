@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 691 tests.
+Pure Python plus `make -n` dry runs of the Makefile. 728 tests.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.
@@ -56,7 +56,10 @@ Pure Python plus `make -n` dry runs of the Makefile. 691 tests.
 - **Design file** (`tests/test_designfile.py`): every field round-trips
   through `write_design_file` and `read_design_file`, paths re-anchor to the
   session root, the header and the values stay ASCII, a surrogate code point
-  is refused, and the bare `.tren.toml` config name is not a design file.
+  is refused, and the bare `.tren.toml` config name is not a design file. The
+  digest tests cover equal size and mtime with different bytes, hashing
+  supplied bytes, and parsing supplied bytes; the top reader covers a named,
+  omitted and wrongly typed top.
 - **Manifest** (`tests/test_ir.py` + `cache`): canonical bytes stable across
   dict ordering; cache key changes with source mtime/size.
 - **Configuration** (`tests/test_config.py`): the four layers in precedence
@@ -195,6 +198,18 @@ prompt. `ResolveActionAcceptanceTests` repeats the two main flows with the
 real backends. The `t` top switch is covered in `TopSwitchTests` and
 `TopSwitchAcceptanceTests`. That file runs in `make test` (layer 1), not in
 the two drives.
+
+`DesignFileEditTests` in the same file covers `ctrl+e` for a saved design file
+and for a session-only temporary draft. It drives unchanged, reload, keep,
+read failure, backend failure, cleanup, and the missing-manifest message. It
+also covers the in-flight rebuild guard, a malformed editor command, a second
+edit that lands between the question and enter, and a relative source in a
+temporary draft that resolves from the session root. It also proves that
+`ctrl+e` leaves the end-of-line key to a focused Input. A reload writes an
+opened JSON manifest and does not rewrite the design file. The editor runner
+is injected, so the test checks the bare path without a suspend. Layer 4
+still covers the shared suspend path through `e` and `E`; it does not drive
+`ctrl+e`.
 
 ### Layer 4 - real terminal (`make roundtrip`, `make pane-cue`)
 

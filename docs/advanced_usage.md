@@ -145,6 +145,38 @@ macros, parameters, top module, frontend, tool flags and black boxes. A
 `--out` name that ends with `.tren.toml` writes a design file. Any other name
 writes a JSON manifest.
 
+Press `ctrl+e` to open the session design file in `$EDITOR`. When the session
+has no design file, `ctrl+e` writes the live manifest to a temporary
+`draft.tren.toml` file and opens that file. The temporary file is session-only.
+TREN does not make it the session design file, so `w` still saves a real file.
+TREN deletes the temporary file when the session ends, when the draft is
+unchanged, after a successful reload, when `w` saves a real design file, or
+when the live design changes. A relative `sources` or `incdirs` entry in the
+temporary draft resolves from the session root, so `new.sv` means
+`<session root>/new.sv`. A saved design file resolves a relative entry from
+its own directory instead, because the file moves with the design.
+
+After the editor exits, TREN hashes the file. When the hash is the same, the
+design needs no reload. When the hash changed, TREN asks whether to reload the
+design. Press `enter` to reload the file and replace the live design. Press
+`escape` to keep the live design and the temporary draft; the status line then
+marks `design file changed (ctrl+e)`. A later `ctrl+e` opens the kept draft and
+compares it with the digest taken when TREN wrote it. The mark stays until a
+reload succeeds or a design-file write makes the file match the live design.
+
+A successful reload writes the JSON manifest when the session opened one. When
+the session opened a saved design file, the reload does not rewrite that file,
+so comments and formatting stay.
+
+A reload that reads a bad file or fails in the backends keeps the live design
+and the mark. A file that changes again before `enter` is not applied; TREN
+shows `design file changed again; press ctrl+e`. When the file names no top
+module, the reload keeps the live top and shows a warning. A design-only
+session with no manifest shows
+`no manifest for this design; cannot create a design file`. The digest covers
+the design file only; an edit to a source file that the design file names does
+not change the digest.
+
 ## Resolve a black box live
 
 `f` adds the files that declare the selected unresolved scope. It takes typed

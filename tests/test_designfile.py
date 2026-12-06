@@ -18,6 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.designfile import (  # noqa: E402
+    DesignDigest,
+    design_file_top,
     is_design_file,
     load_manifest,
     read_design_file,
@@ -95,6 +97,58 @@ class DesignFileRoundTripTests(unittest.TestCase):
             self.assertIn('"../inc"', text)
             self.assertNotIn(str(root), text)
 
+    def test_a_base_makes_the_write_root_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = write_design_file(
+                _full_manifest(),
+                "lists/design.tren.toml",
+                root,
+                base=root,
+            )
+            text = path.read_text()
+            self.assertIn('"rtl/top.sv"', text)
+            self.assertIn('"lib/cell.sv"', text)
+            self.assertIn('"inc"', text)
+            self.assertNotIn('"../rtl/top.sv"', text)
+
+    def test_a_base_outside_the_file_names_the_anchor(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            tempfile.TemporaryDirectory() as outside,
+        ):
+            root = Path(td)
+            path = write_design_file(
+                _full_manifest(),
+                Path(outside) / "draft.tren.toml",
+                root,
+                base=root,
+            )
+            text = path.read_text()
+
+            self.assertIn(
+                f"# TREN design file. Paths are relative to {root}.", text
+            )
+            self.assertNotIn("Reopen with", text)
+            self.assertEqual(
+                read_design_file(path, root=root, base=root),
+                _full_manifest(),
+            )
+
+    def test_a_base_makes_the_read_root_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "lists" / "draft.tren.toml"
+            path.parent.mkdir()
+            path.write_text(
+                'sources = ["rtl/top.sv"]\nincdirs = ["inc"]\n'
+            )
+
+            manifest = read_design_file(path, root=root, base=root)
+
+            self.assertEqual(manifest.sources, ("rtl/top.sv",))
+            self.assertEqual(manifest.incdirs, ("inc",))
+
     def test_an_absolute_source_comes_back_root_relative(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -130,6 +184,83 @@ class DesignFileRoundTripTests(unittest.TestCase):
             self.assertIn('"proj \\U0001f680/top.sv"', text)
             self.assertNotIn("\\ud83d", text.lower())
             self.assertEqual(read_design_file(path, root=root), manifest)
+
+
+class DesignFileDigestTests(unittest.TestCase):
+    def test_a_digest_sees_new_bytes_with_the_same_size_and_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text("sources = [\"a.sv\"]\n")
+            first = DesignDigest.read(path)
+            before = path.stat()
+            path.write_text("sources = [\"b.sv\"]\n")
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            second = DesignDigest.read(path)
+
+            self.assertEqual(first.size, second.size)
+            self.assertEqual(first.mtime_ns, second.mtime_ns)
+            self.assertNotEqual(first.sha256, second.sha256)
+            self.assertFalse(first.matches(second))
+
+    def test_a_digest_matches_the_same_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text('sources = ["a.sv"]\n')
+            first = DesignDigest.read(path)
+            second = DesignDigest.read(path)
+            self.assertTrue(first.matches(second))
+            self.assertFalse(first.matches(None))
+
+    def test_a_digest_from_bytes_hashes_those_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text('sources = ["a.sv"]\n')
+            data = path.read_bytes()
+            first = DesignDigest.of_bytes(data, path)
+            second = DesignDigest.read(path)
+            self.assertTrue(first.matches(second))
+
+    def test_the_read_can_use_supplied_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text('top = "alu"\nsources = ["a.sv"]\n')
+            data = path.read_bytes()
+            path.write_text('sources = ["b.sv"]\n')
+
+            manifest = read_design_file(path, root=root, data=data)
+
+            self.assertEqual(manifest.sources, ("a.sv",))
+            self.assertEqual(manifest.top, "alu")
+            self.assertEqual(design_file_top(path, data=data), "alu")
+
+
+class DesignFileTopTests(unittest.TestCase):
+    def test_the_named_top(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text('top = "alu"\n')
+            self.assertEqual(design_file_top(path), "alu")
+
+    def test_an_omitted_top_is_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text('sources = ["a.sv"]\n')
+            self.assertIsNone(design_file_top(path))
+
+    def test_a_wrong_top_type_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            path.write_text("top = 3\n")
+            with self.assertRaises(ValueError) as caught:
+                design_file_top(path)
+            self.assertIn("top", str(caught.exception))
 
 
 class DesignFileWriteErrorTests(unittest.TestCase):

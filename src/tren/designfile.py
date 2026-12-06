@@ -2,8 +2,10 @@
 
 The file holds exactly the fields of `Manifest`, so the read and the write
 are lossless. Paths on disk are relative to the design file, so a design and
-its file survive a move together. Paths in memory are relative to the session
-root, the same anchor a JSON manifest uses.
+its file survive a move together. A session-only temporary draft is the
+exception: its paths are relative to the session root, because the draft does
+not move with the design. Paths in memory are relative to the session root,
+the same anchor a JSON manifest uses.
 
 An unknown key, a wrong type or malformed TOML stops the read with an error
 that names the path. A typo therefore cannot change the design in silence.
@@ -11,13 +13,59 @@ that names the path. A typo therefore cannot change the design in silence.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from .manifest import FRONTENDS, Manifest
 
 DESIGN_SUFFIX = ".tren.toml"
+
+
+@dataclass(frozen=True)
+class DesignDigest:
+    """The content hash, size and mtime of one design file.
+
+    The hash is the comparison key. Size and mtime are recorded for diagnosis
+    only: an edit in the same second keeps both values and still changes the
+    bytes.
+    """
+
+    sha256: str
+    size: int
+    mtime_ns: int
+
+    @classmethod
+    def read(cls, path: str | Path) -> DesignDigest:
+        """Read the file and return its digest."""
+        path = Path(path)
+        return cls.of_bytes(path.read_bytes(), path)
+
+    @classmethod
+    def of_bytes(cls, data: bytes, path: str | Path) -> DesignDigest:
+        """Hash these bytes with the size and mtime of the named file."""
+        path = Path(path)
+        stat = path.stat()
+        return cls(
+            sha256=hashlib.sha256(data).hexdigest(),
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+        )
+
+    def matches(self, other: DesignDigest | None) -> bool:
+        """True when both digests name the same file content."""
+        return other is not None and self.sha256 == other.sha256
+
+
+def _read_toml(path: Path, data: bytes | None = None) -> dict:
+    try:
+        text = path.read_text() if data is None else data.decode()
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: invalid TOML: {exc}") from exc
+
 
 _STRING_FIELDS = ("name", "top", "frontend")
 _ARRAY_FIELDS = ("sources", "incdirs", "slang_flags", "yosys_flags", "blackboxes")
@@ -86,28 +134,33 @@ def _root_relative(entry: str, base: Path, root: Path) -> str:
 
 
 def _file_relative(entry: str, root: Path, base: Path) -> str:
-    """Express a root-relative manifest path relative to the design file."""
+    """Express a root-relative manifest path relative to ``base``."""
     candidate = Path(entry)
     if not candidate.is_absolute():
         candidate = root / candidate
     return os.path.relpath(candidate, base)
 
 
-def read_design_file(path: str | Path, *, root: str | Path) -> Manifest:
+def read_design_file(
+    path: str | Path,
+    *,
+    root: str | Path,
+    data: bytes | None = None,
+    base: str | Path | None = None,
+) -> Manifest:
     """Read a ``.tren.toml`` design file into a Manifest.
 
     ``root`` anchors the returned paths. Source and incdir entries convert
-    from the design file's directory to ``root``. A blackbox glob or module
-    name stays verbatim. A missing field takes its default. An unknown key, a
-    wrong type, a bad ``frontend`` and invalid TOML raise ValueError with the
-    path.
+    from the design file's directory to ``root``, or from ``base`` when the
+    caller gives one. A blackbox glob or module name stays verbatim. A missing
+    field takes its default. An unknown key, a wrong type, a bad ``frontend``
+    and invalid TOML raise ValueError with the path. ``data`` is the file
+    content when the caller already read it; the parse then uses those bytes,
+    not a new read.
     """
     path = Path(path)
     root = Path(root).resolve()
-    try:
-        data = tomllib.loads(path.read_text())
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"{path}: invalid TOML: {exc}") from exc
+    data = _read_toml(path, data)
     for key in data:
         if key not in _FIELDS:
             raise ValueError(f"{path}: unknown design file key: {key!r}")
@@ -121,7 +174,7 @@ def read_design_file(path: str | Path, *, root: str | Path) -> Manifest:
             f"got {frontend!r}"
         )
 
-    base = path.resolve().parent
+    base = path.resolve().parent if base is None else Path(base).resolve()
     sources = tuple(
         _root_relative(entry, base, root)
         for entry in _strings(data, "sources", path)
@@ -142,6 +195,28 @@ def read_design_file(path: str | Path, *, root: str | Path) -> Manifest:
         yosys_flags=_strings(data, "yosys_flags", path),
         frontend=frontend,
     )
+
+
+def design_file_top(
+    path: str | Path, data: bytes | None = None
+) -> str | None:
+    """The top module a design file names, or None when it names none.
+
+    A caller that reloads a design file can keep the live top when the file
+    omits the field. A wrong type raises ValueError with the path. ``data``
+    is the file content when the caller already read it; the parse then uses
+    those bytes, not a new read.
+    """
+    path = Path(path)
+    data = _read_toml(path, data)
+    value = data.get("top")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{path}: 'top' must be a string, got {type(value).__name__}"
+        )
+    return value
 
 
 def _ascii_char(char: str) -> str:
@@ -219,16 +294,22 @@ def _merged(pairs: tuple[tuple[str, str], ...]) -> dict[str, str]:
 
 
 def write_design_file(
-    manifest: Manifest, path: str | Path, root: str | Path
+    manifest: Manifest,
+    path: str | Path,
+    root: str | Path,
+    *,
+    base: str | Path | None = None,
 ) -> Path:
     """Write ``manifest`` as a ``.tren.toml`` design file; return the path.
 
     ``root`` anchors the manifest's relative paths. The file stores its
-    sources and incdirs relative to its own directory. ``path`` resolves from
-    ``root`` when it is relative, and ``~`` is accepted. Parent directories
-    are made. The write is ASCII: a non-ASCII value becomes a ``\\uXXXX`` or
-    ``\\UXXXXXXXX`` escape. A value with a surrogate code point raises
-    ValueError and writes nothing.
+    sources and incdirs relative to its own directory, or relative to ``base``
+    when the caller gives one. When ``base`` is not the file's own directory,
+    the header names the anchor instead of a reopen command. ``path`` resolves
+    from ``root`` when it is relative, and ``~`` is accepted. Parent
+    directories are made. The write is ASCII: a non-ASCII value becomes a
+    ``\\uXXXX`` or ``\\UXXXXXXXX`` escape. A value with a surrogate code point
+    raises ValueError and writes nothing.
     """
     root = Path(root).resolve()
     target = Path(path).expanduser()
@@ -236,11 +317,20 @@ def write_design_file(
         target = root / target
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    base = target.parent
+    base = target.parent if base is None else Path(base).resolve()
 
+    if base == target.parent:
+        header = (
+            "# TREN design file. Reopen with: "
+            f"tren open {_comment_text(target.name)}"
+        )
+    else:
+        header = (
+            "# TREN design file. Paths are relative to "
+            f"{_comment_text(str(base))}."
+        )
     lines = [
-        "# TREN design file. Reopen with: "
-        f"tren open {_comment_text(target.name)}",
+        header,
         f"name = {_toml_string(manifest.name)}",
         f"top = {_toml_string(manifest.top)}",
         f"frontend = {_toml_string(manifest.frontend)}",

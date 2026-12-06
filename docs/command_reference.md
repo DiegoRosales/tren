@@ -273,7 +273,7 @@ enough.
 | Variable | Effect |
 |---|---|
 | `XILINX_VIVADO` | Vivado install root. The Vivado importer searches it for an RTL include that the filelist does not cover. |
-| `TREN_EDITOR` | Editor command for `e` and `E`. It wins over the configuration file, `EDITOR`, and `VISUAL`. |
+| `TREN_EDITOR` | Editor command for `e`, `E` and `ctrl+e`. It wins over the configuration file, `EDITOR`, and `VISUAL`. |
 | `EDITOR` | Editor command when `TREN_EDITOR` is unset. |
 | `VISUAL` | Editor command when `TREN_EDITOR` and `EDITOR` are unset. |
 | `XDG_CONFIG_HOME` | Base for the user configuration file. A relative value is ignored. |

@@ -29,7 +29,7 @@ the command and names the file and the key.
 | Key | Default | Effect |
 |---|---|---|
 | `cache.dir` | `.cache/tren` | IR cache directory. A relative path resolves from the current directory. |
-| `editor.command` | empty | Editor command for `e` and `E`. `TREN_EDITOR` wins; otherwise this value, then `EDITOR`, then `VISUAL`. System and user layers only; a project file may set it empty. |
+| `editor.command` | empty | Editor command for `e`, `E` and `ctrl+e`. `TREN_EDITOR` wins; otherwise this value, then `EDITOR`, then `VISUAL`. System and user layers only; a project file may set it empty. |
 | `tui.theme` | `textual-dark` | Textual theme name for the TUI chrome. |
 | `tui.line_numbers` | `true` | Show the line-number gutter at startup. `n` still toggles it. |
 | `tui.hierarchy.enabled` | `true` | Colour hierarchy rows by kind. `false` gives a monochrome tree. |

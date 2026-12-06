@@ -82,9 +82,9 @@ OPTIONS: tuple[Option, ...] = (
         "editor.command",
         "editor_command",
         "",
-        "Editor command used by e and E. TREN_EDITOR wins; otherwise this "
-        "value, then EDITOR, then VISUAL. A project file may only leave it "
-        "empty.",
+        "Editor command used by e, E and ctrl+e. TREN_EDITOR wins; otherwise "
+        "this value, then EDITOR, then VISUAL. A project file may only leave "
+        "it empty.",
     ),
     Option(
         "tui.theme",

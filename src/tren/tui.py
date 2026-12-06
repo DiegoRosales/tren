@@ -27,6 +27,8 @@ f type the path of the files that declare the selected unresolved scope,
 F pick those files with fzf,
 t switch the top module,
 w write the live design as a .tren.toml design file that tren open reopens,
+ctrl+e edit that design file, or a temporary one for the session, and offer
+to reload the design,
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
 right/left = l/h; in the trace split right descends and left goes
@@ -40,6 +42,7 @@ import argparse
 import os
 import shlex
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -69,9 +72,12 @@ from .colors import port_kind, resolve_row_colors, row_style, trace_kind
 from .config import Config, ConfigError, load_config
 from .designfile import (
     DESIGN_SUFFIX,
+    DesignDigest,
+    design_file_top,
     is_design_file,
     is_project_config_name,
     load_manifest,
+    read_design_file,
     write_design_file,
 )
 from .elaborate import elaborate, tool_failure_message, write_error_log
@@ -100,6 +106,10 @@ PANE_BG_ACTIVE = "#262626"
 PANE_BG_IDLE = "#121212"
 # status line background: distinctly a chrome bar, not a pane
 STATUS_BG = "#1e1e1e"
+# warning marks on the status line: the amber used by the rebuild marker
+STATUS_WARNING_STYLE = "bold #ffa62b"
+# the live design no longer matches the design file it came from
+DESIGN_CHANGED_MARK = "  design file changed (ctrl+e)"
 # a yank marks the status line for a moment, so the user sees that the
 # clipboard write happened without a permanent change to the path display.
 YANKED_MARK = "  [yanked]"
@@ -141,6 +151,10 @@ Commit = Callable[[Manifest, Design, list[str]], bool]
 # The source-file picker seam: a session root in, selected paths out. None
 # means the user aborted. The default runs fzf; a test injects a fake.
 Pick = Callable[[Path], list[Path] | None]
+
+# The editor seam: a full argv in, the editor runs. The default suspends the
+# app and calls the process; a test injects a fake.
+Editor = Callable[[list[str]], None]
 
 # First row a window of `window` rows shows with `cursor` centred in it.
 # The finder materialises at most MAX_ROWS rows; committed, n/N walk the
@@ -1076,6 +1090,53 @@ class DesignFileScreen(ModalScreen[Path | None]):
         self.dismiss(path)
 
 
+class DesignReloadScreen(ModalScreen[bool]):
+    """Ask whether to reload the design after an edit to its file.
+
+    Enter reloads the file. Escape keeps the live design and marks the status
+    line out of sync. The screen has no Input, so the app stops the other keys
+    while it is open: a navigation key must not act on the tree behind it.
+    """
+
+    BINDINGS = [
+        Binding("enter", "reload", "reload", show=False),
+        Binding("escape", "keep", "keep", show=False),
+        Binding("ctrl+c", "help_quit", "", show=False, system=True),
+    ]
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = path
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Reload the design?", id="reload-title")
+            yield Static(str(self.path), id="reload-path")
+            yield Label(
+                "enter: reload the design file; "
+                "escape: keep the live design",
+                id="reload-hint",
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._app = self.app  # type: ignore[assignment]
+        self._app._reload_screen = self  # type: ignore[attr-defined]
+
+    def on_unmount(self) -> None:
+        self._app._reload_screen = None  # type: ignore[attr-defined]
+
+    def action_reload(self) -> None:
+        self.dismiss(True)
+
+    def action_keep(self) -> None:
+        self.dismiss(False)
+
+    def action_help_quit(self) -> None:
+        """Ctrl+C: run the app's system quit hint over the question."""
+        self.app.action_help_quit()
+
+
 class ResolveKeepScreen(ModalScreen[bool]):
     """Ask whether to keep the added files that did not resolve the target.
 
@@ -1315,6 +1376,7 @@ class TrenApp(App[None]):
         Binding(";", "dump_trace", "dump", priority=True),
         Binding("e", "open_editor", "editor inst", priority=True),
         Binding("E", "open_module_definition", "editor def", priority=True),
+        Binding("ctrl+e", "edit_design_file", "edit design file", priority=True),
         Binding("?", "show_cheatsheet", "cheatsheet", priority=True),
         Binding("q", "quit", "quit", priority=True),
     ]
@@ -1350,6 +1412,7 @@ class TrenApp(App[None]):
         """
         selected = self._selected_scope_path()
         self.design = design
+        self._discard_draft(refresh=False)
         if manifest is not None and self.project is not None:
             self.project = replace(self.project, manifest=manifest)
         self._scopes = {s.name: s for s in design.scopes}
@@ -1459,6 +1522,8 @@ class TrenApp(App[None]):
         self._resolve: "ResolveKeepScreen | None" = None
         # the t top-module picker when it is on screen
         self._top_switch: "TopModuleScreen | None" = None
+        # the ctrl+e reload question when it is on screen
+        self._reload_screen: "DesignReloadScreen | None" = None
         # The finder's index is an O(scopes) walk of the IR; build it on the
         # first `/` instead of on every open. On a 1910-scope design it costs
         # ~170 ms, which a run that never searches should not pay.
@@ -1471,6 +1536,23 @@ class TrenApp(App[None]):
         self.elaborating: str | None = None
         self.last_warnings: list[str] = []
         self.last_error: str | None = None
+        # The design file digest the live design came from. The hash decides
+        # whether an edit needs a reload; size and mtime alone miss an edit
+        # in the same second. The app reads the digest at startup, after the
+        # open elaboration. An edit in that window is not detectable: the app
+        # takes the file as the baseline, and a later write replaces it.
+        self.design_digest: DesignDigest | None = None
+        if self.project is not None and self.project.design_path is not None:
+            try:
+                self.design_digest = DesignDigest.read(self.project.design_path)
+            except OSError:
+                self.design_digest = None
+        self.design_out_of_sync = False
+        # The session-only design draft for a project with no design file.
+        # It lives in a TemporaryDirectory and never reaches Project.
+        self._draft_dir: tempfile.TemporaryDirectory | None = None
+        self._draft_path: Path | None = None
+        self._draft_digest: DesignDigest | None = None
         self.error_log = (
             Path("tren_error.log") if error_log is None else Path(error_log)
         )
@@ -1479,6 +1561,8 @@ class TrenApp(App[None]):
         )
         # A uses fzf by default; a Pilot drive injects a picker.
         self.picker: Pick = self._default_picker
+        # The default editor suspends the app; a test injects a runner.
+        self.editor_runner: Editor | None = None
 
     # ---- live elaboration (a full rebuild off the UI thread) --------------
 
@@ -3608,6 +3692,7 @@ class TrenApp(App[None]):
             self._resolve is not None
             or self._add is not None
             or self._top_switch is not None
+            or self._reload_screen is not None
         ):
             self.bell()
             return None
@@ -3699,6 +3784,7 @@ class TrenApp(App[None]):
             or self._add is not None
             or self._design_file is not None
             or self._top_switch is not None
+            or self._reload_screen is not None
         ):
             self.bell()
             return None
@@ -3931,6 +4017,7 @@ class TrenApp(App[None]):
             or self._search is not None
             or self._cheat is not None
             or self._top_switch is not None
+            or self._reload_screen is not None
         ):
             self.bell()
             return None
@@ -4030,6 +4117,7 @@ class TrenApp(App[None]):
             self._design_file is not None
             or self._resolve is not None
             or self._top_switch is not None
+            or self._reload_screen is not None
         ):
             self.bell()
             return None
@@ -4081,7 +4169,268 @@ class TrenApp(App[None]):
             return
         self.project = replace(project, design_path=written)
         log.note(f"design file written: {written}")
+        self._discard_draft()
+        self.design_out_of_sync = False
+        self._record_design_digest()
         self.notify(f"wrote design file {written}", timeout=6, markup=False)
+
+    def _set_design_digest(self, digest: DesignDigest | None) -> None:
+        """Store the digest of the file the live design came from."""
+        self.design_digest = digest
+        self.design_out_of_sync = False
+        self._refresh_status()
+
+    def _record_design_digest(self) -> None:
+        """Re-read the design file digest after a write that matches it."""
+        project = self.project
+        if project is None or project.design_path is None:
+            self.design_digest = None
+            return
+        try:
+            digest = DesignDigest.read(project.design_path)
+        except OSError:
+            self.design_digest = None
+            return
+        self._set_design_digest(digest)
+
+    def _discard_draft(self, *, refresh: bool = True) -> None:
+        """Remove the session-only design draft and clear its marker."""
+        directory = self._draft_dir
+        if directory is not None:
+            directory.cleanup()
+        self._draft_dir = None
+        self._draft_path = None
+        self._draft_digest = None
+        if self.project is not None and self.project.design_path is None:
+            self.design_out_of_sync = False
+        if refresh:
+            self._refresh_status()
+
+    def _draft_target(self, project: Project) -> tuple[Path, DesignDigest] | None:
+        """Create or reuse the session-only design file for a live manifest."""
+        if (
+            self._draft_dir is not None
+            and self._draft_path is not None
+            and self._draft_digest is not None
+            and self._draft_path.is_file()
+        ):
+            return self._draft_path, self._draft_digest
+        self._discard_draft(refresh=False)
+        try:
+            directory = tempfile.TemporaryDirectory(
+                ignore_cleanup_errors=True
+            )
+        except OSError as exc:
+            self.notify(
+                f"cannot create a temporary design file: {exc}",
+                title="design file not created",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return None
+        path = Path(directory.name) / "draft.tren.toml"
+        try:
+            written = write_design_file(
+                project.manifest,
+                path,
+                project.root,
+                base=project.root,
+            )
+            digest = DesignDigest.read(written)
+        except (OSError, ValueError) as exc:
+            directory.cleanup()
+            self.notify(
+                f"cannot write the temporary design file: {exc}",
+                title="design file not created",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return None
+        self._draft_dir = directory
+        self._draft_path = written
+        self._draft_digest = digest
+        return written, digest
+
+    def action_edit_design_file(self) -> None:
+        """ctrl+e: edit the design file or the session draft, then reload."""
+        if self.elaborating is not None:
+            self.notify(
+                f"elaborating {self.elaborating}; wait for it to finish",
+                severity="warning",
+                timeout=4,
+                markup=False,
+            )
+            return
+        if (
+            self._resolve is not None
+            or self._add is not None
+            or self._design_file is not None
+            or self._search is not None
+            or self._top_switch is not None
+            or self._reload_screen is not None
+        ):
+            self.bell()
+            return
+        project = self.project
+        if project is None:
+            self.notify(
+                "no manifest for this design; cannot create a design file",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
+            return
+        if project.design_path is not None:
+            path = project.design_path
+            baseline = self.design_digest
+            ephemeral = False
+        else:
+            draft = self._draft_target(project)
+            if draft is None:
+                return
+            path, baseline = draft
+            ephemeral = True
+        if not self._run_editor([str(path)]):
+            return
+        self._design_file_edited(path, baseline, ephemeral=ephemeral)
+
+    def _design_file_edited(
+        self,
+        path: Path,
+        baseline: DesignDigest | None,
+        *,
+        ephemeral: bool,
+    ) -> None:
+        """Compare the file after the editor exits and offer a reload."""
+        try:
+            digest = DesignDigest.read(path)
+        except OSError as exc:
+            self.design_out_of_sync = True
+            self._refresh_status()
+            self.notify(
+                f"cannot read {path}: {exc}",
+                title="design file",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return
+        if digest.matches(baseline):
+            if ephemeral:
+                self._discard_draft()
+            else:
+                self._set_design_digest(digest)
+            self.notify("design file unchanged", timeout=6, markup=False)
+            return
+        screen = DesignReloadScreen(path)
+        self._reload_screen = screen
+        self.push_screen(
+            screen,
+            partial(
+                self._reload_decided,
+                path=path,
+                digest=digest,
+                ephemeral=ephemeral,
+            ),
+        )
+
+    def _reload_decided(
+        self,
+        reload: bool | None,
+        *,
+        path: Path,
+        digest: DesignDigest,
+        ephemeral: bool,
+    ) -> None:
+        """Reload the changed file, or keep the live design."""
+        project = self.project
+        if project is None:
+            return
+        if not reload:
+            self.design_out_of_sync = True
+            self._refresh_status()
+            return
+        self.design_out_of_sync = True
+        self._refresh_status()
+        try:
+            data = path.read_bytes()
+            reloaded_digest = DesignDigest.of_bytes(data, path)
+        except OSError as exc:
+            self.notify(
+                f"reload failed: {exc}",
+                title="design not reloaded",
+                severity="error",
+                timeout=10,
+                markup=False,
+            )
+            return
+        if not digest.matches(reloaded_digest):
+            self.notify(
+                "design file changed again; press ctrl+e",
+                title="design not reloaded",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+            return
+        try:
+            candidate = read_design_file(
+                path,
+                root=project.root,
+                data=data,
+                base=project.root if ephemeral else None,
+            )
+            named_top = design_file_top(path, data=data)
+        except (OSError, ValueError) as exc:
+            self.notify(
+                f"reload failed: {exc}",
+                title="design not reloaded",
+                severity="error",
+                timeout=10,
+                markup=False,
+            )
+            return
+        if named_top is None:
+            candidate = replace(candidate, top=project.design.top)
+            self.notify(
+                f"design file names no top; using {project.design.top}",
+                title="reload",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+
+        def commit(
+            manifest: Manifest, design: Design, warnings: list[str]
+        ) -> bool:
+            self.set_design(design, manifest=manifest)
+            # The edit is already in the design file, and a draft is
+            # discarded. Only the JSON manifest needs a write.
+            self._write_json_manifest(manifest)
+            if ephemeral:
+                self._discard_draft()
+                self.design_out_of_sync = False
+                self._refresh_status()
+                message = f"reloaded design from temporary file {path}"
+            else:
+                self._set_design_digest(reloaded_digest)
+                message = f"reloaded design from {path}"
+            self._update_title()
+            self.notify(message, timeout=6, markup=False)
+            return True
+
+        self.elaborate_candidate(candidate, on_success=commit)
+
+    def exit(self, *args: object, **kwargs: object) -> None:
+        """Exit the app; remove the session-only design draft first."""
+        self._discard_draft(refresh=False)
+        super().exit(*args, **kwargs)
+
+    def on_unmount(self) -> None:
+        """Session end: remove the session-only design draft."""
+        self._discard_draft(refresh=False)
 
     def _default_picker(self, root: Path) -> list[Path] | None:
         """Run fzf over the session root and skip the session cache."""
@@ -4210,32 +4559,44 @@ class TrenApp(App[None]):
                 )
             else:
                 log.note(f"design file written: {project.design_path}")
-        if project.manifest_path is not None:
-            try:
-                manifest.write(project.manifest_path)
-            except OSError as exc:
-                self.notify(
-                    f"could not write {project.manifest_path}: {exc}",
-                    title="manifest not saved",
-                    severity="error",
-                    timeout=8,
-                    markup=False,
-                )
-                log.note(
-                    f"manifest write failed: {project.manifest_path}: {exc}"
-                )
-            else:
-                log.note(f"manifest written: {project.manifest_path}")
+                self._record_design_digest()
+        self._write_json_manifest(manifest)
+
+    def _write_json_manifest(self, manifest: Manifest) -> None:
+        """Write the manifest to the JSON manifest the session opened.
+
+        A session with no JSON manifest leaves the file it opened untouched.
+        A write failure is reported but does not undo the design.
+        """
+        project = self.project
+        if project is None or project.manifest_path is None:
+            return
+        try:
+            manifest.write(project.manifest_path)
+        except OSError as exc:
+            self.notify(
+                f"could not write {project.manifest_path}: {exc}",
+                title="manifest not saved",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            log.note(
+                f"manifest write failed: {project.manifest_path}: {exc}"
+            )
+        else:
+            log.note(f"manifest written: {project.manifest_path}")
 
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
-        """Yield ctrl+u to an open modal's Input instead of the tree.
+        """Yield ctrl+u and ctrl+e to an open modal's Input.
 
-        ``go_up_level`` is a priority binding, so without this the app action
-        wins over the focused Input and moves the selection behind the modal.
+        Both keys are priority bindings, so without this the app action wins
+        over the focused Input. ctrl+u would move the selection behind the
+        modal. ctrl+e would take the Input's end-of-line key.
         """
-        if action == "go_up_level" and (
+        if action in ("go_up_level", "edit_design_file") and (
             getattr(self, "_add", None) is not None
             or getattr(self, "_design_file", None) is not None
             or getattr(self, "_resolve", None) is not None
@@ -4276,6 +4637,15 @@ class TrenApp(App[None]):
                 "enter",
                 "escape",
                 "ctrl+c",
+            ):
+                event.stop()
+                return
+            # The reload question also has no Input: stop every key except
+            # its own enter/escape and the system quit key.
+            if (
+                self._reload_screen is not None
+                and self.screen is self._reload_screen
+                and event.key not in ("enter", "escape", "ctrl+c")
             ):
                 event.stop()
                 return
@@ -4634,8 +5004,11 @@ class TrenApp(App[None]):
         text = self._selection_status()
         if self.elaborating is not None:
             text.append(
-                f"  elaborating {self.elaborating}...", style="bold #ffa62b"
+                f"  elaborating {self.elaborating}...",
+                style=STATUS_WARNING_STYLE,
             )
+        if self.design_out_of_sync:
+            text.append(DESIGN_CHANGED_MARK, style=STATUS_WARNING_STYLE)
         return text
 
     def _refresh_status(self) -> None:
@@ -4702,31 +5075,61 @@ class TrenApp(App[None]):
         self.bell()
         self._show_yanked()
 
-    def _open_editor(self, focus: tuple[str, int, int] | None) -> None:
-        """Suspend-and-return $EDITOR jump (+line file), shared by e and E."""
-        self.editor_target = f"{focus[0]}:{focus[1]}" if focus is not None else None
-        if focus is None:
-            return
-        driver = getattr(self, "_driver", None)
-        can_suspend = driver is not None and getattr(driver, "can_suspend", False)
-        if not can_suspend:
-            return  # Pilot run: only the target is test-relevant
-        editor = (
+    def _editor_command(self) -> str:
+        """The editor command line: TREN_EDITOR, config, EDITOR, VISUAL."""
+        return (
             os.environ.get("TREN_EDITOR")
             or self.editor_command
             or os.environ.get("EDITOR")
             or os.environ.get("VISUAL")
             or ""
         ).strip()
+
+    def _run_editor(self, args: list[str]) -> bool:
+        """Run the editor with `args`; False when it cannot start.
+
+        The app suspends for a real terminal editor. A Pilot driver cannot
+        suspend, so an injected `editor_runner` runs without it.
+        """
+        editor = self._editor_command()
         if not editor:
             self.bell()
-            return
-        file, line, _ = focus
+            return False
+        try:
+            command = [*shlex.split(editor), *args]
+        except ValueError:
+            self.bell()
+            return False
+        if self.editor_runner is not None:
+            try:
+                self.editor_runner(command)
+            except Exception:
+                self.bell()
+                return False
+            return True
+        driver = getattr(self, "_driver", None)
+        can_suspend = driver is not None and getattr(
+            driver, "can_suspend", False
+        )
+        if not can_suspend:
+            return False
         try:
             with self.suspend():
-                subprocess.call([*shlex.split(editor), f"+{line}", file])
+                subprocess.call(command)
         except Exception:
             self.bell()
+            return False
+        return True
+
+    def _open_editor(self, focus: tuple[str, int, int] | None) -> None:
+        """Suspend-and-return $EDITOR jump (+line file), shared by e and E."""
+        self.editor_target = (
+            f"{focus[0]}:{focus[1]}" if focus is not None else None
+        )
+        if focus is None:
+            return
+        file, line, _ = focus
+        self._run_editor([f"+{line}", file])
 
     def action_open_editor(self) -> None:
         """e: open $EDITOR at the effective selection's own declaration - for

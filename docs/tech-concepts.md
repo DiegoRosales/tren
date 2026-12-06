@@ -71,6 +71,7 @@ behaviour of the backends lives in `docs/verification.md` and the sibling
 | Tcl/shell escaping | Brackets and `$` are escaped so a pasted Vivado path is not command substitution. | `formats` | `formats.py:_ESCAPERS` |
 | Clipboard provider | `y` writes through OSC 52 or `tmux load-buffer -w`; `auto` uses tmux inside tmux and OSC 52 elsewhere. | `clipboard`, `tui` | `src/tren/clipboard.py`, `tui.py:action_yank` |
 | Editor jump | `e`/`E` suspend the app and open `$EDITOR` at `+line file`. | `tui` | `tui.py:_open_editor` |
+| Design-file edit | `ctrl+e` opens `$EDITOR` on the design file, or on a session-only temporary draft when the session has none, then offers a reload. | `tui` | `tui.py:action_edit_design_file` |
 
 ## 6. Verification and tooling
 

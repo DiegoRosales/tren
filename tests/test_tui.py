@@ -29,6 +29,7 @@ from tren.cache import IrCache  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.designfile import (  # noqa: E402
     DESIGN_SUFFIX,
+    DesignDigest,
     read_design_file,
     write_design_file,
 )
@@ -51,6 +52,7 @@ from tren.picker import PickerError  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
     DesignFileScreen,
+    DesignReloadScreen,
     ResolveKeepScreen,
     SearchScreen,
     TopModuleScreen,
@@ -2596,6 +2598,1080 @@ class ManifestWriteTests(unittest.TestCase):
             self.assertEqual(
                 Manifest.read(manifest_path).sources, ("top.sv", "a.sv")
             )
+
+
+class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
+    """ctrl+e: edit the session design file, then reload or keep the design."""
+
+    def _session(
+        self,
+        root: Path,
+        *,
+        top: str = "top",
+        design: Design | None = None,
+        manifest_path: Path | None = None,
+    ) -> tuple[TrenApp, Manifest, Path, Design]:
+        (root / "top.sv").write_text("")
+        manifest = Manifest(sources=("top.sv",), name="memory", top=top)
+        design_path = write_design_file(
+            manifest, root / "design.tren.toml", root
+        )
+        live = _add_design(resolved=False) if design is None else design
+        app = TrenApp(
+            live,
+            root=root,
+            settings=Config(editor_command="fake-editor"),
+            manifest=manifest,
+            manifest_path=manifest_path,
+            design_path=design_path,
+            error_log=root / "tren_error.log",
+        )
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        app.notes = notes  # type: ignore[attr-defined]
+        return app, manifest, design_path, live
+
+    def _manifest_session(
+        self,
+        root: Path,
+        *,
+        top: str = "top",
+        design: Design | None = None,
+        manifest_path: Path | None = None,
+    ) -> tuple[TrenApp, Manifest, Design]:
+        (root / "top.sv").write_text("")
+        manifest = Manifest(sources=("top.sv",), name="memory", top=top)
+        live = _add_design(resolved=False) if design is None else design
+        app = TrenApp(
+            live,
+            root=root,
+            settings=Config(editor_command="fake-editor"),
+            manifest=manifest,
+            manifest_path=manifest_path,
+            error_log=root / "tren_error.log",
+        )
+        notes: list[tuple[str, dict]] = []
+        app.notify = lambda message, **kwargs: notes.append((message, kwargs))
+        app.notes = notes  # type: ignore[attr-defined]
+        return app, manifest, live
+
+    def _status(self, app: TrenApp) -> str:
+        return str(app.query_one("#status").content)
+
+    async def test_ctrl_e_edits_the_bare_path_and_reloads_the_design(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, design_path, old = self._session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            updated = _add_design(resolved=True)
+            argv_seen: list[list[str]] = []
+            candidates: list[Manifest] = []
+
+            def editor(argv: list[str]) -> None:
+                argv_seen.append(argv)
+                write_design_file(changed, design_path, root)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                candidates.append(candidate)
+                return updated
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+
+                self.assertEqual(argv_seen, [["fake-editor", str(design_path)]])
+
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is updated,
+                )
+                status = self._status(app)
+
+            self.assertIs(app.design, updated)
+            assert app.project is not None
+            self.assertEqual(
+                app.project.manifest.sources, ("top.sv", "a.sv")
+            )
+            self.assertEqual(candidates[0].sources, ("top.sv", "a.sv"))
+            self.assertNotIn("design file changed (ctrl+e)", status)
+            self.assertEqual(
+                app.design_digest, DesignDigest.read(design_path)
+            )
+            self.assertTrue(
+                any(
+                    "reloaded design from" in message
+                    for message, _ in app.notes
+                ),
+                app.notes,
+            )
+            self.assertIsNot(app.design, old)
+
+    async def test_keep_keeps_the_design_and_the_marker_survives_moves(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, manifest, design_path, old = self._session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(changed, design_path, root)
+
+            app.editor_runner = editor
+            marker = "design file changed (ctrl+e)"
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+
+                self.assertIs(app.design, old)
+                self.assertIn(marker, self._status(app))
+
+                await pilot.press("j")
+                await pilot.pause()
+                self.assertIn(marker, self._status(app))
+
+                await pilot.press("2")
+                await pilot.pause()
+                self.assertIn(marker, self._status(app))
+
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                self.assertIsInstance(modal, DesignFileScreen)
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+                status = self._status(app)
+
+            self.assertNotIn(marker, status)
+            self.assertEqual(
+                read_design_file(design_path, root=root).sources,
+                manifest.sources,
+            )
+            self.assertEqual(
+                app.design_digest, DesignDigest.read(design_path)
+            )
+
+    async def test_a_bad_design_file_keeps_the_live_design_and_marker(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, design_path, old = self._session(root)
+
+            def editor(argv: list[str]) -> None:
+                design_path.write_text("sources = [\n")
+
+            app.editor_runner = editor
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        "reload failed" in message
+                        for message, _ in app.notes
+                    ),
+                )
+                status = self._status(app)
+
+            self.assertIs(app.design, old)
+            self.assertIn("design file changed (ctrl+e)", status)
+
+    async def test_a_backend_failure_keeps_the_live_design_and_marker(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, design_path, old = self._session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(changed, design_path, root)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                raise subprocess.CalledProcessError(1, ["yosys"])
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.elaborating is None)
+                status = self._status(app)
+
+            self.assertIs(app.design, old)
+            self.assertIn("design file changed (ctrl+e)", status)
+            self.assertTrue(
+                any(
+                    kwargs.get("title") == "elaboration failed"
+                    for _, kwargs in app.notes
+                ),
+                app.notes,
+            )
+
+    async def test_ctrl_e_creates_a_temp_draft_and_cleans_it_when_unchanged(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            calls: list[list[str]] = []
+
+            def editor(argv: list[str]) -> None:
+                calls.append(argv)
+                path = Path(argv[1])
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.name, "draft.tren.toml")
+                text = path.read_text()
+                self.assertIn("TREN design file", text)
+                self.assertIn('"top.sv"', text)
+                self.assertNotIn('"../', text)
+
+            app.editor_runner = editor
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        message == "design file unchanged"
+                        for message, _ in app.notes
+                    ),
+                )
+                draft = Path(calls[0][1])
+
+                self.assertEqual(calls, [["fake-editor", str(draft)]])
+                self.assertFalse(draft.exists())
+                self.assertIsNone(app._draft_path)
+                self.assertIsNone(app._draft_digest)
+                self.assertIsNone(app.design_digest)
+                assert app.project is not None
+                self.assertIsNone(app.project.design_path)
+                self.assertIs(app.design, old)
+                self.assertEqual(
+                    [path.name for path in root.iterdir()], ["top.sv"]
+                )
+
+    async def test_a_changed_temp_draft_reloads_and_cleans_up(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            updated = _add_design(resolved=True)
+            drafts: list[Path] = []
+            candidates: list[Manifest] = []
+
+            def editor(argv: list[str]) -> None:
+                path = Path(argv[1])
+                drafts.append(path)
+                write_design_file(changed, path, root, base=root)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                candidates.append(candidate)
+                return updated
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                self.assertTrue(drafts[0].is_file())
+
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is updated,
+                )
+                status = self._status(app)
+
+                self.assertFalse(drafts[0].exists())
+                self.assertIsNone(app._draft_path)
+                self.assertIsNone(app._draft_digest)
+                self.assertIsNone(app.design_digest)
+                assert app.project is not None
+                self.assertIsNone(app.project.design_path)
+
+            self.assertIsNot(app.design, old)
+            self.assertEqual(candidates[0].sources, ("top.sv", "a.sv"))
+            self.assertNotIn("design file changed (ctrl+e)", status)
+            self.assertTrue(
+                any(
+                    "reloaded design from temporary file" in message
+                    for message, _ in app.notes
+                ),
+                app.notes,
+            )
+
+    async def test_a_relative_source_in_the_draft_resolves_from_the_session_root(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            (root / "a.sv").write_text("")
+            updated = _add_design(resolved=True)
+            candidates: list[Manifest] = []
+
+            def editor(argv: list[str]) -> None:
+                Path(argv[1]).write_text(
+                    'sources = ["top.sv", "a.sv"]\n'
+                )
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                candidates.append(candidate)
+                return updated
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is updated,
+                )
+
+            self.assertEqual(candidates[0].sources, ("top.sv", "a.sv"))
+            self.assertIs(app.design, updated)
+            self.assertIsNot(app.design, old)
+
+    async def test_keep_keeps_a_temp_draft_for_the_next_ctrl_e(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            marker = "design file changed (ctrl+e)"
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(
+                    changed, Path(argv[1]), root, base=root
+                )
+
+            app.editor_runner = editor
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+
+                draft = app._draft_path
+                baseline = app._draft_digest
+                self.assertIsNotNone(draft)
+                assert draft is not None
+                self.assertTrue(draft.is_file())
+                self.assertIn(marker, self._status(app))
+                self.assertIs(app.design, old)
+
+                calls: list[list[str]] = []
+                app.editor_runner = calls.append
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                self.assertEqual(calls, [["fake-editor", str(draft)]])
+                self.assertEqual(app._draft_digest, baseline)
+
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertIn(marker, self._status(app))
+                self.assertEqual(app._draft_path, draft)
+                self.assertTrue(draft.is_file())
+
+    async def test_ctrl_e_recreates_a_deleted_temp_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, _ = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(
+                    changed, Path(argv[1]), root, base=root
+                )
+
+            app.editor_runner = editor
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+                old_draft = app._draft_path
+                assert old_draft is not None
+                self.assertTrue(old_draft.is_file())
+                old_draft.unlink()
+
+                calls: list[list[str]] = []
+
+                def record(argv: list[str]) -> None:
+                    calls.append(argv)
+                    self.assertTrue(Path(argv[1]).is_file())
+
+                app.editor_runner = record
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        message == "design file unchanged"
+                        for message, _ in app.notes
+                    ),
+                )
+                new_draft = Path(calls[0][1])
+
+                self.assertNotEqual(new_draft, old_draft)
+                self.assertFalse(old_draft.exists())
+                self.assertFalse(new_draft.exists())
+                self.assertIsNone(app._draft_path)
+
+    async def test_w_clears_a_kept_temp_draft_and_uses_the_real_name(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, manifest, _ = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(
+                    changed, Path(argv[1]), root, base=root
+                )
+
+            app.editor_runner = editor
+            marker = "design file changed (ctrl+e)"
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+                draft = app._draft_path
+                assert draft is not None
+                self.assertTrue(draft.is_file())
+                self.assertIn(marker, self._status(app))
+
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                self.assertIsInstance(modal, DesignFileScreen)
+                assert isinstance(modal, DesignFileScreen)
+                self.assertEqual(
+                    modal.inputwidget.value, f"{manifest.name}.tren.toml"
+                )
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+                status = self._status(app)
+
+                self.assertFalse(draft.exists())
+                self.assertIsNone(app._draft_path)
+                self.assertIsNone(app._draft_digest)
+                assert app.project is not None
+                saved = (root / f"{manifest.name}.tren.toml").resolve()
+                self.assertEqual(app.project.design_path, saved)
+                self.assertEqual(
+                    app.design_digest, DesignDigest.read(saved)
+                )
+
+            self.assertNotIn(marker, status)
+
+    async def test_a_kept_temp_draft_is_removed_when_the_session_ends(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, _ = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(
+                    changed, Path(argv[1]), root, base=root
+                )
+
+            app.editor_runner = editor
+            draft: Path | None = None
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+                draft = app._draft_path
+                assert draft is not None
+                self.assertTrue(draft.is_file())
+
+            assert draft is not None
+            self.assertFalse(draft.exists())
+            self.assertIsNone(app._draft_path)
+            self.assertIsNone(app._draft_digest)
+            self.assertIsNone(app._draft_dir)
+
+    async def test_a_design_only_session_has_no_manifest_message(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(editor_command="fake-editor"),
+            )
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await pilot.pause()
+
+            self.assertEqual(calls, [])
+            self.assertIsNone(app.project)
+            self.assertIsNone(app._draft_dir)
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(
+                [message for message, _ in notes],
+                ["no manifest for this design; cannot create a design file"],
+            )
+
+    async def test_a_temp_write_failure_opens_no_editor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(sources=("a\ud800b.sv",), name="memory")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(editor_command="fake-editor"),
+                manifest=manifest,
+            )
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        message.startswith(
+                            "cannot write the temporary design file"
+                        )
+                        for message, _ in notes
+                    ),
+                )
+
+            self.assertEqual(calls, [])
+            self.assertIsNone(app._draft_dir)
+            self.assertIsNone(app._draft_path)
+            self.assertIsNone(app._draft_digest)
+            assert app.project is not None
+            self.assertIsNone(app.project.design_path)
+            self.assertFalse(
+                any(
+                    kwargs.get("severity") != "error"
+                    for _, kwargs in notes
+                )
+            )
+
+    async def test_a_temp_create_failure_opens_no_editor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, _ = self._manifest_session(root)
+            notes: list[tuple[str, dict]] = []
+            app.notify = lambda message, **kwargs: notes.append(
+                (message, kwargs)
+            )
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            with mock.patch(
+                "tren.tui.tempfile.TemporaryDirectory",
+                side_effect=OSError("no temp space"),
+            ):
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("ctrl+e")
+                    await _wait_for(
+                        pilot,
+                        lambda: any(
+                            message.startswith(
+                                "cannot create a temporary design file"
+                            )
+                            for message, _ in notes
+                        ),
+                    )
+
+            self.assertEqual(calls, [])
+            self.assertIsNone(app._draft_dir)
+            self.assertIsNone(app._draft_path)
+            self.assertIsNone(app._draft_digest)
+            assert app.project is not None
+            self.assertIsNone(app.project.design_path)
+            self.assertFalse(
+                any(
+                    kwargs.get("severity") != "error"
+                    for _, kwargs in notes
+                )
+            )
+
+    async def test_a_temp_backend_failure_keeps_the_draft_and_marker(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(
+                    changed, Path(argv[1]), root, base=root
+                )
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                raise subprocess.CalledProcessError(1, ["yosys"])
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.elaborating is None)
+
+                draft = app._draft_path
+                assert draft is not None
+                self.assertTrue(draft.is_file())
+                self.assertIn(
+                    "design file changed (ctrl+e)", self._status(app)
+                )
+                assert app.project is not None
+                self.assertIsNone(app.project.design_path)
+                self.assertIs(app.design, old)
+
+    async def test_an_unchanged_file_reports_and_keeps_the_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, design_path, old = self._session(root)
+            digest = DesignDigest.read(design_path)
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        message == "design file unchanged"
+                        for message, _ in app.notes
+                    ),
+                )
+                self.assertNotIsInstance(app.screen, DesignReloadScreen)
+                status = self._status(app)
+
+            self.assertEqual(len(calls), 1)
+            self.assertIs(app.design, old)
+            self.assertEqual(app.design_digest, digest)
+            self.assertNotIn("design file changed (ctrl+e)", status)
+
+    async def test_a_file_with_no_top_keeps_the_live_top_and_warns(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            live = Design(
+                top="alu",
+                scopes=(
+                    Scope(
+                        name="alu",
+                        module="alu",
+                        ports=(
+                            Port(name="y", direction="out", width=8),
+                        ),
+                    ),
+                ),
+            )
+            app, _, design_path, _ = self._session(
+                root, top="alu", design=live
+            )
+            reloaded = Design(
+                top="alu",
+                scopes=(
+                    Scope(
+                        name="alu",
+                        module="alu",
+                        ports=(
+                            Port(name="z", direction="out", width=8),
+                        ),
+                    ),
+                ),
+            )
+            candidates: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                candidates.append(candidate)
+                return reloaded
+
+            app.elaborator = fake
+            design_path.write_text('sources = ["top.sv"]\n')
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                app._design_file_edited(
+                    design_path, app.design_digest, ephemeral=False
+                )
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertEqual(candidates[0].top, "alu")
+            self.assertIs(app.design, reloaded)
+            self.assertTrue(
+                any(
+                    "design file names no top; using alu" in message
+                    for message, _ in app.notes
+                ),
+                app.notes,
+            )
+
+    async def test_a_reload_uses_the_top_the_file_names(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, design_path, _ = self._session(root)
+            reloaded = Design(
+                top="alu",
+                scopes=(
+                    Scope(
+                        name="alu",
+                        module="alu",
+                        ports=(
+                            Port(name="y", direction="out", width=8),
+                        ),
+                    ),
+                ),
+            )
+            candidates: list[Manifest] = []
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                candidates.append(candidate)
+                return reloaded
+
+            app.elaborator = fake
+            design_path.write_text(
+                'top = "alu"\nsources = ["top.sv"]\n'
+            )
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                app._design_file_edited(
+                    design_path, app.design_digest, ephemeral=False
+                )
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.elaborating is None)
+
+            self.assertEqual(candidates[0].top, "alu")
+            self.assertEqual(app.design.top, "alu")
+
+    async def test_ctrl_e_is_refused_while_elaborating(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                app.elaborating = "memory"
+                await pilot.press("ctrl+e")
+                await pilot.pause()
+                app.elaborating = None
+
+            self.assertEqual(calls, [])
+            self.assertIsNone(app._draft_dir)
+            self.assertIsNone(app._draft_path)
+            self.assertIs(app.design, old)
+            self.assertTrue(
+                any(
+                    "wait for it to finish" in message
+                    for message, _ in app.notes
+                ),
+                app.notes,
+            )
+
+    async def test_a_malformed_editor_command_returns_false(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "top.sv").write_text("")
+            manifest = Manifest(sources=("top.sv",), name="memory", top="top")
+            app = TrenApp(
+                _add_design(resolved=False),
+                root=root,
+                settings=Config(editor_command='"unterminated'),
+                manifest=manifest,
+                error_log=root / "tren_error.log",
+            )
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertFalse(app._run_editor(["top.sv"]))
+                await pilot.pause()
+
+            self.assertEqual(calls, [])
+
+    async def test_a_second_edit_before_enter_is_not_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, old = self._manifest_session(root)
+            first = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            second = Manifest(
+                sources=("top.sv", "b.sv"), name="memory", top="top"
+            )
+            marker = "design file changed (ctrl+e)"
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(first, Path(argv[1]), root, base=root)
+
+            app.editor_runner = editor
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                draft = app._draft_path
+                assert draft is not None
+                self.assertTrue(draft.is_file())
+                write_design_file(second, draft, root, base=root)
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: any(
+                        message
+                        == "design file changed again; press ctrl+e"
+                        for message, _ in app.notes
+                    ),
+                )
+                status = self._status(app)
+
+                self.assertIs(app.design, old)
+                self.assertIn(marker, status)
+                self.assertEqual(app._draft_path, draft)
+                self.assertTrue(draft.is_file())
+                self.assertIsNone(app.elaborating)
+                assert app.project is not None
+                self.assertIsNone(app.project.design_path)
+
+            self.assertIs(app.design, old)
+
+    async def test_ctrl_e_leaves_end_of_line_to_a_focused_input(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app, _, _ = self._manifest_session(root)
+            calls: list[list[str]] = []
+            app.editor_runner = calls.append
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                self.assertIsInstance(modal, DesignFileScreen)
+                assert isinstance(modal, DesignFileScreen)
+                self.assertIs(app.focused, modal.inputwidget)
+
+                await pilot.press("a", "b", "c")
+                await pilot.press("home")
+                self.assertEqual(modal.inputwidget.cursor_position, 0)
+
+                await pilot.press("ctrl+e")
+                await pilot.pause()
+
+                self.assertEqual(modal.inputwidget.value, "abc")
+                self.assertEqual(modal.inputwidget.cursor_position, 3)
+                self.assertIs(app.screen, modal)
+                self.assertEqual(calls, [])
+                self.assertIsNone(app._draft_path)
+
+    async def test_a_reload_writes_an_opened_json_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            as_json = root / "memory.json"
+            app, manifest, old = self._manifest_session(
+                root, manifest_path=as_json
+            )
+            manifest.write(as_json)
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            updated = _add_design(resolved=True)
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(changed, Path(argv[1]), root, base=root)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                return updated
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is updated,
+                )
+
+            self.assertEqual(
+                Manifest.read(as_json).sources, ("top.sv", "a.sv")
+            )
+            self.assertIs(app.design, updated)
+            self.assertIsNot(app.design, old)
+
+    async def test_a_reload_leaves_the_design_file_and_writes_the_json(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            as_json = root / "memory.json"
+            app, manifest, design_path, old = self._session(
+                root, manifest_path=as_json
+            )
+            manifest.write(as_json)
+            marker = "# keep this comment\n"
+            changed = Manifest(
+                sources=("top.sv", "a.sv"), name="memory", top="top"
+            )
+            updated = _add_design(resolved=True)
+            edited: list[str] = []
+
+            def editor(argv: list[str]) -> None:
+                write_design_file(changed, design_path, root)
+                text = marker + design_path.read_text()
+                design_path.write_text(text)
+                edited.append(text)
+
+            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
+                return updated
+
+            app.editor_runner = editor
+            app.elaborator = fake
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+e")
+                await _wait_for(
+                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
+                )
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None
+                    and app.design is updated,
+                )
+
+            assert edited
+            self.assertEqual(design_path.read_text(), edited[0])
+            self.assertIn(marker, design_path.read_text())
+            self.assertEqual(
+                Manifest.read(as_json).sources, ("top.sv", "a.sv")
+            )
+            self.assertIs(app.design, updated)
+            self.assertIsNot(app.design, old)
 
 
 class PickSourcesTests(unittest.IsolatedAsyncioTestCase):

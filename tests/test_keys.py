@@ -63,6 +63,7 @@ class KeyMapContentsTests(unittest.TestCase):
             "F",
             "t",
             "w",
+            "ctrl+e",
             "?",
             "q",
         ):

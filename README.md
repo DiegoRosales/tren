@@ -182,6 +182,7 @@ pane.
 | `F` | pick the files that declare the selected unresolved scope with fzf and re-elaborate (tab adds a file, enter applies; without fzf, opens the f input) |
 | `t` | switch the top module: pick from every declared module, roots first, and re-elaborate the whole design |
 | `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens |
+| `ctrl+e` | open $EDITOR on the design file, or create a temporary one for this session when none exists; offer to reload the design when the file changed |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |
 | `d` `L` | trace drivers / loads of the selected signal (opens the trace split; in the trace pane, switch direction) |
