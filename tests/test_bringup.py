@@ -10,7 +10,9 @@ Run:  nix develop . -c bash -c "PYTHONPATH=src python -m unittest discover -s te
 
 from __future__ import annotations
 
+import argparse
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren import __main__ as cli  # noqa: E402
 from tren.bringup import (  # noqa: E402
+    _load_request,
     is_manifest_target,
     load_target,
     main,
@@ -32,11 +35,21 @@ from tren.bringup import (  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.designfile import read_design_file, write_design_file  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
-from tren.importer import import_manifest  # noqa: E402
+from tren.importer import import_manifest, import_sources  # noqa: E402
 from tren.ir import Design  # noqa: E402
 from tren.manifest import Manifest  # noqa: E402
+from tren.recent import RecentStore, entry_from_project  # noqa: E402
+from tren.session import Project  # noqa: E402
+from tren.welcome import LaunchRequest  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
+
+NEEDS_BACKENDS = unittest.skipUnless(
+    __import__("shutil").which("yosys")
+    and __import__("shutil").which("slang-hier")
+    and __import__("shutil").which("slang"),
+    "requires the nix dev shell (yosys/slang on PATH)",
+)
 
 
 class TargetDispatchTests(unittest.TestCase):
@@ -451,6 +464,32 @@ class SubcommandTests(unittest.TestCase):
         self.assertIn("unknown command: rtl", err.getvalue())
         self.assertIn("tren --help", err.getvalue())
 
+    def test_no_command_opens_welcome_when_a_tui_is_possible(self) -> None:
+        with mock.patch(
+            "tren.__main__.can_run_tui", return_value=True
+        ), mock.patch("tren.bringup.main", return_value=0) as run:
+            code = cli.main([])
+        self.assertEqual(code, 0)
+        run.assert_called_once_with([], prog="tren")
+
+    def test_no_command_passes_the_leading_log_option_to_welcome(self) -> None:
+        with mock.patch(
+            "tren.welcome.can_run_tui", return_value=True
+        ), mock.patch("tren.bringup.main", return_value=0) as run:
+            code = cli.main(["--nolog"])
+        self.assertEqual(code, 0)
+        run.assert_called_once_with(["--nolog"], prog="tren")
+
+    def test_no_command_without_a_tui_prints_usage(self) -> None:
+        stdout = io.StringIO()
+        with mock.patch(
+            "tren.welcome.can_run_tui", return_value=False
+        ), mock.patch("tren.bringup.main") as run, redirect_stdout(stdout):
+            code = cli.main([])
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertIn("usage: tren <command>", stdout.getvalue())
+
 
 def _loaded(config: Config):
     from tren.config import ConfigFiles, LoadedConfig, OPTIONS
@@ -464,6 +503,11 @@ def _loaded(config: Config):
 
 
 class LaunchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch("tren.bringup.record_open")
+        self.record = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_main_opens_the_tui_on_the_loaded_design(self) -> None:
         design = Design(top="top")
         manifest = Manifest(sources=("a.sv",))
@@ -654,7 +698,25 @@ class LaunchTests(unittest.TestCase):
             design_path=Path("/project/design.tren.toml"),
             cache=Path("/cache"),
             error_log=None,
+            request=None,
         )
+        app.return_value.run.assert_called_once_with()
+
+    def test_run_tui_passes_the_request_to_the_app(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        request = LaunchRequest(
+            target=Path("/project/a.sv"), root=Path("/project")
+        )
+        with mock.patch("tren.tui.TrenApp") as app:
+            run_tui(
+                design,
+                Path("/project"),
+                Config(),
+                manifest=manifest,
+                request=request,
+            )
+        self.assertIs(app.call_args.kwargs["request"], request)
         app.return_value.run.assert_called_once_with()
 
     def test_main_passes_the_file_list_to_load_target(self) -> None:
@@ -729,6 +791,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_main_requires_a_target_or_files(self) -> None:
         with mock.patch(
+            "tren.bringup.can_run_tui", return_value=False
+        ), mock.patch(
             "tren.bringup.load_config", return_value=_loaded(Config())
         ), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
             main([])
@@ -772,12 +836,187 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(load.call_args.kwargs["cache"], Path("cli-cache"))
 
 
-@unittest.skipUnless(
-    __import__("shutil").which("yosys")
-    and __import__("shutil").which("slang-hier")
-    and __import__("shutil").which("slang"),
-    "requires the nix dev shell (yosys/slang on PATH)",
-)
+class NoTargetWelcomeTests(unittest.TestCase):
+    def test_no_target_opens_welcome_on_a_tty(self) -> None:
+        with mock.patch(
+            "tren.bringup.can_run_tui", return_value=True
+        ), mock.patch(
+            "tren.bringup.load_config", return_value=_loaded(Config())
+        ), mock.patch("tren.bringup.WelcomeApp") as app:
+            app.return_value.run.return_value = None
+            code = main(["--nolog"])
+        self.assertEqual(code, 0)
+        app.assert_called_once()
+        self.assertEqual(app.call_args.kwargs["root"], Path.cwd())
+
+    def test_a_welcome_request_loads_records_and_opens(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            request = LaunchRequest(
+                target=Path(td) / "a.sv", root=Path(td)
+            )
+            with mock.patch(
+                "tren.bringup.can_run_tui", return_value=True
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.WelcomeApp"
+            ) as app, mock.patch(
+                "tren.bringup.load_target",
+                return_value=(manifest, design),
+            ) as load, mock.patch(
+                "tren.bringup.record_open"
+            ) as record, mock.patch(
+                "tren.bringup.run_tui"
+            ) as launch, redirect_stdout(io.StringIO()):
+                app.return_value.run.return_value = request
+                code = main(["--nolog"])
+        self.assertEqual(code, 0)
+        load.assert_called_once()
+        self.assertIsNone(load.call_args.kwargs["out"])
+        record.assert_called_once_with(request)
+        launch.assert_called_once()
+        self.assertIs(launch.call_args.args[0], design)
+        self.assertIs(launch.call_args.kwargs["request"], request)
+
+    def test_a_welcome_request_does_not_apply_out(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "manifest.json"
+            request = LaunchRequest(
+                target=Path(td) / "a.sv", root=Path(td)
+            )
+            with mock.patch(
+                "tren.bringup.can_run_tui", return_value=True
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.WelcomeApp"
+            ) as app, mock.patch(
+                "tren.bringup.load_target",
+                return_value=(manifest, design),
+            ) as load, mock.patch(
+                "tren.bringup.record_open"
+            ), mock.patch(
+                "tren.bringup.run_tui"
+            ), redirect_stdout(io.StringIO()):
+                app.return_value.run.return_value = request
+                code = main(["--out", str(out), "--nolog"])
+        self.assertEqual(code, 0)
+        self.assertIsNone(load.call_args.kwargs["out"])
+
+    def test_a_failed_welcome_open_returns_to_the_screen(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            request = LaunchRequest(
+                target=Path(td) / "gone.sv", root=Path(td)
+            )
+            with mock.patch(
+                "tren.bringup.can_run_tui", return_value=True
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.WelcomeApp"
+            ) as app, mock.patch(
+                "tren.bringup.load_target",
+                side_effect=ValueError("missing target"),
+            ), mock.patch(
+                "tren.bringup.record_open"
+            ) as record, redirect_stderr(io.StringIO()), redirect_stdout(
+                io.StringIO()
+            ):
+                app.return_value.run.side_effect = [request, None]
+                code = main(["--nolog"])
+        self.assertEqual(code, 0)
+        self.assertEqual(app.call_count, 2)
+        self.assertIn(
+            "missing target", app.call_args_list[1].kwargs["error"]
+        )
+        record.assert_not_called()
+
+    def test_a_backend_failure_returns_with_the_error_log_path(self) -> None:
+        failure = subprocess.CalledProcessError(
+            1, ["yosys"], stderr="ERROR: bad design\n"
+        )
+        log_path = Path("/tmp/opencode/tren_error.log")
+        with tempfile.TemporaryDirectory() as td:
+            request = LaunchRequest(
+                target=Path(td) / "a.sv", root=Path(td)
+            )
+            with mock.patch(
+                "tren.bringup.can_run_tui", return_value=True
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.WelcomeApp"
+            ) as app, mock.patch(
+                "tren.bringup.load_target", side_effect=failure
+            ), mock.patch(
+                "tren.bringup.write_error_log", return_value=log_path
+            ), mock.patch(
+                "tren.bringup.record_open"
+            ) as record, redirect_stderr(io.StringIO()), redirect_stdout(
+                io.StringIO()
+            ):
+                app.return_value.run.side_effect = [request, None]
+                code = main(["--nolog"])
+        self.assertEqual(code, 0)
+        second = app.call_args_list[1].kwargs
+        self.assertIn("yosys failed", second["error"])
+        self.assertEqual(second["error_log"], log_path)
+        record.assert_not_called()
+
+
+class RecordingTests(unittest.TestCase):
+    def test_a_successful_open_is_recorded(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "a.sv"
+            target.write_text("module top; endmodule\n")
+            recent = root / "state" / "recent.json"
+            with mock.patch.dict(
+                os.environ, {"TREN_RECENT_FILE": str(recent)}
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target",
+                return_value=(manifest, design),
+            ), mock.patch(
+                "tren.bringup.run_tui"
+            ), redirect_stdout(io.StringIO()):
+                code = main([str(target), "--nolog"])
+            entries = RecentStore(recent).load()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].target, target.resolve())
+        self.assertEqual(entries[0].root, Path.cwd().resolve())
+        self.assertGreater(entries[0].opened, 0)
+
+    def test_a_failed_open_is_not_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "a.sv"
+            target.write_text("module top; endmodule\n")
+            recent = root / "state" / "recent.json"
+            with mock.patch.dict(
+                os.environ, {"TREN_RECENT_FILE": str(recent)}
+            ), mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target",
+                side_effect=ValueError("cannot import"),
+            ), redirect_stderr(io.StringIO()), redirect_stdout(
+                io.StringIO()
+            ):
+                code = main([str(target), "--nolog"])
+            self.assertEqual(code, 2)
+            self.assertFalse(recent.exists())
+
+
+@NEEDS_BACKENDS
 class OneCommandEqualsTwoCommandTests(unittest.TestCase):
     """Layer 2: the composite result equals import-then-elaborate on tests/rtl/."""
 
@@ -787,6 +1026,43 @@ class OneCommandEqualsTwoCommandTests(unittest.TestCase):
         )
         _, one_step = load_target(REPO / "tests" / "rtl", root=REPO, cache=None)
         self.assertEqual(one_step, two_step)
+
+
+@NEEDS_BACKENDS
+class RecentReopenTests(unittest.TestCase):
+    """Layer 2: the row a live session writes reopens through the load path."""
+
+    def test_a_written_design_file_entry_reopens(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "counter.sv"
+            source.write_text(
+                (REPO / "docs" / "examples" / "one-file" / "counter.sv")
+                .read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            manifest = import_sources(
+                [str(source)], root=root, top="nibble_counter"
+            )
+            design_file = root / "counter.tren.toml"
+            write_design_file(manifest, design_file, root)
+            project = Project(
+                manifest=manifest,
+                design=Design(top="nibble_counter"),
+                root=root,
+                cache=root / "cache",
+                design_path=design_file,
+            )
+            request = LaunchRequest.from_entry(entry_from_project(project))
+            loaded, design = _load_request(
+                request,
+                args=argparse.Namespace(refresh=False, out=None),
+                cache=root / "cache",
+                warnings=[],
+            )
+        self.assertEqual(design.top, "nibble_counter")
+        self.assertEqual(loaded.top, "nibble_counter")
+        self.assertEqual(loaded.sources, manifest.sources)
 
 
 if __name__ == "__main__":

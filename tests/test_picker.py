@@ -19,9 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from tren.designfile import is_project_config_name  # noqa: E402
 from tren.picker import (  # noqa: E402
     PickerError,
     fzf_command,
+    path_candidates,
+    path_fzf_command,
+    pick_paths,
     pick_sources,
     selection_from_output,
     source_candidates,
@@ -199,6 +203,145 @@ class PickSourcesTests(unittest.TestCase):
             (root / "notes.txt").write_text("")
             script = self._script(root, "printf 'a.sv\\0'\n")
             self.assertEqual(pick_sources(root, fzf=script), [])
+
+
+class PickPathsTests(unittest.TestCase):
+    def _script(self, root: Path, body: str) -> Path:
+        script = root / "fake-fzf"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+        return script
+
+    def test_collects_compound_suffixes_and_ignores_the_rest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "design.tren.toml").write_text("")
+            (root / "manifest.json").write_text("")
+            (root / "a.sv").write_text("")
+            (root / "notes.txt").write_text("")
+            self.assertEqual(
+                path_candidates(root, suffixes=(".tren.toml", ".json")),
+                [
+                    (root / "design.tren.toml").resolve(),
+                    (root / "manifest.json").resolve(),
+                ],
+            )
+
+    def test_include_dirs_adds_directories_below_the_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project").mkdir()
+            (root / "design.tren.toml").write_text("")
+            self.assertEqual(
+                path_candidates(
+                    root,
+                    suffixes=(".tren.toml",),
+                    include_dirs=True,
+                ),
+                [
+                    (root / "design.tren.toml").resolve(),
+                    (root / "project").resolve(),
+                ],
+            )
+
+    def test_the_command_is_single_select_and_nul_terminated(self) -> None:
+        argv = path_fzf_command("/usr/bin/fzf")
+        self.assertNotIn("--multi", argv)
+        for flag in ("--read0", "--print0", "--header"):
+            self.assertIn(flag, argv)
+        self.assertIn("enter: select", argv)
+
+    def test_one_path_is_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project.xpr").write_text("")
+            (root / "a.sv").write_text("")
+            captured = root / "input"
+            script = self._script(
+                root,
+                f"cat > {shlex.quote(str(captured))}\n"
+                "printf 'project.xpr\\0'\n",
+            )
+            self.assertEqual(
+                pick_paths(root, suffixes=(".xpr",), fzf=script),
+                [(root / "project.xpr").resolve()],
+            )
+            self.assertEqual(
+                captured.read_text().split("\0")[:-1], ["project.xpr"]
+            )
+
+    def test_no_matching_path_returns_an_empty_list(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("")
+            script = self._script(root, "printf 'a.sv\\0'\n")
+            self.assertEqual(
+                pick_paths(root, suffixes=(".xpr",), fzf=script), []
+            )
+
+    def test_an_abort_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project.xpr").write_text("")
+            script = self._script(root, "exit 130\n")
+            self.assertIsNone(
+                pick_paths(root, suffixes=(".xpr",), fzf=script)
+            )
+
+    def test_an_fzf_error_raises_picker_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project.xpr").write_text("")
+            script = self._script(root, "echo 'boom' >&2\nexit 2\n")
+            with self.assertRaises(PickerError) as caught:
+                pick_paths(root, suffixes=(".xpr",), fzf=script)
+            self.assertIn("fzf failed: boom", str(caught.exception))
+
+    def test_a_missing_fzf_raises_picker_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "project.xpr").write_text("")
+            with mock.patch("tren.picker.fzf_path", return_value=None):
+                with self.assertRaises(PickerError):
+                    pick_paths(root, suffixes=(".xpr",))
+
+    def test_the_exclude_filter_drops_the_project_config_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".tren.toml").write_text("")
+            (root / "design.tren.toml").write_text("")
+            self.assertEqual(
+                path_candidates(
+                    root,
+                    suffixes=(".tren.toml",),
+                    exclude=is_project_config_name,
+                ),
+                [(root / "design.tren.toml").resolve()],
+            )
+
+    def test_exclude_keeps_the_config_file_out_of_fzf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".tren.toml").write_text("")
+            (root / "design.tren.toml").write_text("")
+            captured = root / "input"
+            script = self._script(
+                root,
+                f"cat > {shlex.quote(str(captured))}\n"
+                "printf 'design.tren.toml\\0'\n",
+            )
+            selected = pick_paths(
+                root,
+                suffixes=(".tren.toml",),
+                exclude=is_project_config_name,
+                fzf=script,
+            )
+            self.assertEqual(
+                selected, [(root / "design.tren.toml").resolve()]
+            )
+            self.assertEqual(
+                captured.read_text().split("\0")[:-1], ["design.tren.toml"]
+            )
 
 
 if __name__ == "__main__":

@@ -18,6 +18,41 @@ tren --version
 
 Run every command in this guide from the repository root.
 
+## Start with no project
+
+Run `tren` with no command in a terminal. TREN opens the welcome screen. So
+does `tren open` with no target. Without a terminal, `tren` prints the usage
+text and `tren open` exits with status 2.
+
+The screen has two menus. The top menu holds the three ways to start a
+session, numbered 1 to 3. The bottom menu holds the recent projects, newest
+first. Press `tab` or `shift+tab` to switch between the menus. `j`/`k` and the
+arrow keys move inside the active menu, and `enter` opens its highlighted row.
+
+The top menu starts a session:
+
+- Open a Vivado project: give a `.xpr` file or a project directory.
+- Open a single RTL file: give the file, then the top module. Press `enter`
+  with no top name to use `top`.
+- Open a TREN design file or JSON manifest: give the path.
+
+In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
+the current directory. Type a directory by hand when the picker cannot see
+it.
+
+The recent menu follows the live session. When you add source files with `a`,
+`A`, `f`, or `F`, a session with no design file keeps the new file list, and
+a session with one writes the sources into that file. When you press `w` to
+write a design file, the row points at that design file. Each change replaces
+the row that opened the session. A missing entry carries a `(missing)` marker,
+and `enter` does not open it. Press `x` in the recent menu to forget the
+highlighted entry.
+
+TREN stores the recent list in `$XDG_STATE_HOME/tren/recent.json`. Without
+that variable, the file is `~/.local/state/tren/recent.json`. A failed load
+returns to the welcome screen with a short message. A backend failure also
+shows the error-log path.
+
 ## Open one source file
 
 ```sh

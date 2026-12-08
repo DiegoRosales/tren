@@ -8,6 +8,9 @@ sources instead of a target. A source target is imported in memory; the
 manifest is written only when ``--out`` is given. The elaborator then runs
 in-process and the TUI opens the result.
 
+With no target and no ``-f`` option, a terminal opens the welcome screen
+(``tren.welcome``) instead. Its selection returns to the same load path.
+
 The two subcommands stay available for scripted, non-interactive use:
 ``tren import`` writes a manifest and ``tren elaborate`` builds only the IR.
 """
@@ -17,6 +20,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -29,11 +33,20 @@ from .designfile import (
     load_manifest,
     write_design_file,
 )
-from .elaborate import IrCache, design_summary, elaborate, report_failure
+from .elaborate import (
+    IrCache,
+    design_summary,
+    elaborate,
+    report_failure,
+    tool_failure_message,
+    write_error_log,
+)
 from .importer import import_manifest, import_sources, parse_define, parse_param
 from .ir import Design
 from .manifest import Manifest
+from .recent import RecentStore
 from .vivado import find_project_xpr
+from .welcome import LaunchRequest, WelcomeApp, can_run_tui
 
 
 def is_manifest_target(target: str | Path) -> bool:
@@ -216,6 +229,7 @@ def run_tui(
     design_path: Path | None = None,
     cache: Path | None = None,
     error_log: Path | None = None,
+    request: LaunchRequest | None = None,
 ) -> None:
     """Open the explorer on an elaborated design (a seam for unit tests).
 
@@ -223,7 +237,8 @@ def run_tui(
     app the session state it needs to add sources and write a design file
     later. They stay optional for callers that only have a design.
     ``error_log`` is where a live rebuild writes its full failure; the CLI's
-    ``--error-log`` reaches it here.
+    ``--error-log`` reaches it here. ``request`` is the launch request that
+    opened the session; the app uses it to keep the recent row current.
     """
     from .tui import TrenApp
 
@@ -236,6 +251,7 @@ def run_tui(
         design_path=design_path,
         cache=cache,
         error_log=error_log,
+        request=request,
     ).run()
 
 
@@ -250,7 +266,8 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
         prog=prog,
         description=(
             "Import a source target (or read a manifest or design file), "
-            "elaborate it and open the TUI."
+            "elaborate it and open the TUI. With no target in a terminal, "
+            "open the welcome screen."
         ),
     )
     parser.add_argument(
@@ -314,7 +331,7 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     args = parser.parse_args(argv)
     if args.files and args.target is not None:
         parser.error("give a target or -f/--file sources, not both")
-    if not args.files and args.target is None:
+    if not args.files and args.target is None and not can_run_tui():
         parser.error("a target or at least one -f/--file is required")
     if args.files and args.format != "auto":
         parser.error("--format does not apply with -f/--file")
@@ -327,11 +344,123 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     logger = log.from_args(args, command=log.cli_command(prog, argv))
     log.set_active(logger)
     try:
+        if not args.files and args.target is None:
+            return _welcome(args, argv, prog)
         return _open(args, argv, prog, defines, params)
     finally:
         log.set_active(None)
         if logger is not None:
             logger.close()
+
+
+def record_open(request: LaunchRequest) -> None:
+    """Append a successful open to the recent list.
+
+    A state-file failure only writes a log note. The design is open, so a
+    history problem must not stop the session.
+    """
+    try:
+        RecentStore().add(request.to_entry(time.time()))
+    except OSError as exc:
+        log.note(f"recent list not updated: {exc}")
+
+
+def _request_from_args(
+    args: argparse.Namespace,
+    defines: list[tuple[str, str]],
+    params: list[tuple[str, str]],
+) -> LaunchRequest:
+    return LaunchRequest(
+        target=args.target,
+        files=tuple(args.files or ()),
+        top=args.top,
+        name=args.name,
+        defines=tuple(defines),
+        params=tuple(params),
+        format=args.format,
+        root=args.root,
+    )
+
+
+def _load_request(
+    request: LaunchRequest,
+    *,
+    args: argparse.Namespace,
+    cache: Path,
+    warnings: list[str],
+) -> tuple[Manifest, Design]:
+    kwargs = request.load_kwargs()
+    target = kwargs.pop("target")
+    return load_target(
+        target,
+        cache=cache,
+        refresh=args.refresh,
+        out=args.out,
+        warnings_out=warnings,
+        **kwargs,
+    )
+
+
+def _present(
+    manifest: Manifest,
+    design: Design,
+    request: LaunchRequest,
+    args: argparse.Namespace,
+    settings: Config,
+    cache: Path,
+    warnings: list[str],
+) -> None:
+    imported = bool(request.files) or not is_manifest_target(request.target)
+    if imported:
+        print(
+            f"imported {len(manifest.sources)} source(s) for {manifest.name} "
+            f"(top={manifest.top})"
+        )
+        log.note(
+            f"import: {len(manifest.sources)} source(s) for {manifest.name} "
+            f"(top={manifest.top})"
+        )
+        if args.out is not None:
+            out_path = _manifest_out_path(args.out)
+            label = "design file" if is_design_file(out_path) else "manifest"
+            print(f"  {label}: {out_path}")
+            log.note(f"{label} written: {out_path}")
+    design_path = opened_design_file(request.target)
+    manifest_path: Path | None = None
+    if (
+        request.target is not None
+        and is_manifest_target(request.target)
+        and not is_design_file(request.target)
+    ):
+        manifest_path = Path(request.target)
+    elif args.out is not None:
+        out_path = _manifest_out_path(args.out)
+        if is_design_file(out_path):
+            design_path = out_path
+        else:
+            manifest_path = out_path
+    _print_warnings(warnings)
+    for line in design_summary(design):
+        print(line)
+        log.note(line)
+    log.note("opening the TUI")
+    run_tui(
+        design,
+        Path(request.root),
+        settings,
+        manifest=manifest,
+        manifest_path=manifest_path,
+        design_path=design_path,
+        cache=cache,
+        error_log=args.error_log,
+        request=request,
+    )
+    log.note("TUI closed")
+
+
+def _short_failure(exc: subprocess.CalledProcessError) -> str:
+    lines = tool_failure_message(exc).splitlines()
+    return lines[0] if lines else "the backends failed"
 
 
 def _open(
@@ -348,23 +477,12 @@ def _open(
         log.note(f"error: {exc}")
         return 2
     cache = args.cache if args.cache is not None else Path(settings.cache_dir)
+    request = _request_from_args(args, defines, params)
 
-    imported = args.files is not None or not is_manifest_target(args.target)
     warnings: list[str] = []
     try:
-        manifest, design = load_target(
-            args.target,
-            files=args.files,
-            root=args.root,
-            cache=cache,
-            refresh=args.refresh,
-            out=args.out,
-            name=args.name,
-            top=args.top,
-            defines=defines,
-            params=params,
-            fmt=args.format,
-            warnings_out=warnings,
+        manifest, design = _load_request(
+            request, args=args, cache=cache, warnings=warnings
         )
     except subprocess.CalledProcessError as exc:
         _print_warnings(warnings)
@@ -383,51 +501,70 @@ def _open(
         log.note(f"error: {exc}")
         return 2
 
-    if imported:
-        print(
-            f"imported {len(manifest.sources)} source(s) for {manifest.name} "
-            f"(top={manifest.top})"
-        )
-        log.note(
-            f"import: {len(manifest.sources)} source(s) for {manifest.name} "
-            f"(top={manifest.top})"
-        )
-        if args.out is not None:
-            out_path = _manifest_out_path(args.out)
-            label = "design file" if is_design_file(out_path) else "manifest"
-            print(f"  {label}: {out_path}")
-            log.note(f"{label} written: {out_path}")
-    design_path = opened_design_file(args.target)
-    manifest_path: Path | None = None
-    if (
-        args.target is not None
-        and is_manifest_target(args.target)
-        and not is_design_file(args.target)
-    ):
-        manifest_path = Path(args.target)
-    elif args.out is not None:
-        out_path = _manifest_out_path(args.out)
-        if is_design_file(out_path):
-            design_path = out_path
-        else:
-            manifest_path = out_path
-    _print_warnings(warnings)
-    for line in design_summary(design):
-        print(line)
-        log.note(line)
-    log.note("opening the TUI")
-    run_tui(
-        design,
-        Path(args.root),
-        settings,
-        manifest=manifest,
-        manifest_path=manifest_path,
-        design_path=design_path,
-        cache=cache,
-        error_log=args.error_log,
-    )
-    log.note("TUI closed")
+    record_open(request)
+    _present(manifest, design, request, args, settings, cache, warnings)
     return 0
+
+
+def _welcome(
+    args: argparse.Namespace,
+    argv: list[str] | None,
+    prog: str,
+) -> int:
+    """Run the welcome screen until an open succeeds or the user quits."""
+    try:
+        settings = load_config().config
+    except ConfigError as exc:
+        print(f"tren: {exc}", file=sys.stderr)
+        log.note(f"error: {exc}")
+        return 2
+    cache = args.cache if args.cache is not None else Path(settings.cache_dir)
+    # --out describes an imported source target. A welcome request chooses
+    # its own target, so the option cannot apply. Keep the other options.
+    welcome_args = argparse.Namespace(**vars(args))
+    welcome_args.out = None
+    store = RecentStore()
+    error: str | None = None
+    error_log: Path | None = None
+    while True:
+        app = WelcomeApp(
+            settings=settings,
+            store=store,
+            root=Path(args.root),
+            error=error,
+            error_log=error_log,
+        )
+        request = app.run()
+        if request is None:
+            return 0
+        warnings: list[str] = []
+        try:
+            manifest, design = _load_request(
+                request, args=welcome_args, cache=cache, warnings=warnings
+            )
+        except subprocess.CalledProcessError as exc:
+            _print_warnings(warnings)
+            error = _short_failure(exc)
+            error_log = write_error_log(
+                exc,
+                root=request.root,
+                warnings=warnings,
+                path=args.error_log,
+                command=log.cli_command(prog, argv),
+            )
+            log.note(f"welcome: open failed: {error}")
+            continue
+        except (OSError, ValueError) as exc:
+            _print_warnings(warnings)
+            error = str(exc)
+            error_log = None
+            log.note(f"welcome: open failed: {exc}")
+            continue
+        record_open(request)
+        _present(
+            manifest, design, request, welcome_args, settings, cache, warnings
+        )
+        return 0
 
 
 if __name__ == "__main__":

@@ -42,7 +42,8 @@ Debug flags:
     --debug-config-origins
                 print the values a TOML file set, grouped by file path, and exit
 
-A command name is required. A target alone is not a command.
+A command name is required, except that a bare `tren` in a terminal opens the
+welcome screen. A target alone is not a command.
 """
 
 from __future__ import annotations
@@ -58,6 +59,17 @@ from . import __version__
 from .tools import slang_path, slang_warning
 
 _SOURCE_PACKAGE = Path("src") / "tren"
+
+
+def can_run_tui() -> bool:
+    """True when both standard streams are terminals.
+
+    This wrapper keeps the textual import out of commands that never open a
+    screen, and gives tests one function in this module to patch.
+    """
+    from .welcome import can_run_tui as check
+
+    return check()
 
 
 def _source_root() -> Path | None:
@@ -258,6 +270,7 @@ debug flags:
   --debug-config-origins
                 print the values a TOML file set, grouped by file path, and exit
 
+Run 'tren' with no command in a terminal to open the welcome screen.
 Run 'tren open --help' for the full option list.
 """
 
@@ -295,7 +308,14 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == "--log":
         print("tren: --log needs a path", file=sys.stderr)
         return 2
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv:
+        if can_run_tui():
+            from .bringup import main as bringup_main
+
+            return bringup_main(log_options, prog="tren")
+        print(_USAGE)
+        return 0
+    if argv[0] in ("-h", "--help"):
         print(_USAGE)
         return 0
     if argv[0] in ("-V", "--version"):

@@ -100,6 +100,57 @@ tren open path/to/manifest.json
 
 If a directory holds exactly one design file, `tren open` uses it.
 
+### Start with no project
+
+Run `tren` in a terminal, with no command, and TREN opens a welcome screen. So
+does `tren open` with no target. Without a terminal, both keep the scripted
+behaviour: bare `tren` prints the usage text, and `tren open` exits with
+status 2.
+
+The screen has two menus. The top menu holds the three ways to start a
+session, numbered 1 to 3. The bottom menu holds your recent sessions, newest
+first. Press `tab` or `shift+tab` to switch between them; the active menu has
+the brighter border. `j`/`k` and the arrow keys move inside the active menu
+only, and `enter` opens its highlighted row.
+
+The recent menu follows the live session. Add source files with `a`, `A`, `f`,
+or `F`. A session with no design file or manifest keeps the new file list, so
+a reopen loads the same sources. A session with one of those files writes the
+sources into it and keeps the row on it. Press `w` to write a design file, and
+the row points at that design file instead. Each change replaces the row that
+opened the session, so a session never leaves a trail of stale rows. A path
+that no longer exists stays in the list with a `(missing)` marker, and `enter`
+does not open it. Press `x` in the recent menu to forget the highlighted
+entry; that never deletes a project file, a design file, a manifest, or a
+cache entry. The list lives in `$XDG_STATE_HOME/tren/recent.json`, or in
+`~/.local/state/tren/recent.json` when the variable is unset or not absolute.
+
+The three actions are:
+
+- **Open a Vivado project** asks for a `.xpr` file or a project directory.
+- **Open a single RTL file** asks for the file, then for the top module. An
+  empty top answer means `top`.
+- **Open a TREN design file or JSON manifest** asks for the path. A
+  `.tren.toml` design file reopens with its saved sources and settings.
+
+In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
+the current directory: project files, RTL files, or design files and
+manifests. Type a directory by hand when the picker cannot see it.
+
+A failed load returns to the welcome screen with a short message. A backend
+failure also shows the path of the error log. Quitting the explorer exits
+TREN; it does not return to the welcome screen.
+
+| Key | Effect |
+|---|---|
+| `tab` `shift+tab` | switch between the start menu and the recent menu |
+| `j` `k` or the arrow keys | move inside the active menu |
+| `enter` | open the highlighted row of the active menu |
+| `1` `2` `3` | start the action with that number |
+| `x` | forget the highlighted recent entry (recent menu only) |
+| `ctrl+f` | pick a path in a path prompt |
+| `escape` `q` | quit |
+
 Use `-D NAME[=VALUE]` to define a macro. Use `-G NAME=VALUE` to override a
 top-level parameter. Both options can be repeated. For design files and other
 options, see the [command reference](docs/command_reference.md).

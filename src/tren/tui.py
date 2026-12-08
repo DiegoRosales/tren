@@ -47,6 +47,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.text import Text as RichText
 from textual import events
@@ -96,8 +97,12 @@ from .ir import (
 from .keys import SCREEN_KEYS, TRACE_KEYS, KeyDoc
 from .manifest import Manifest
 from .picker import PickerError, fzf_path, pick_sources
+from .recent import RecentStore, entry_from_project
 from .search import SearchEntry, SearchIndex, build_search_index, filter_and_rank
 from .session import Project
+
+if TYPE_CHECKING:
+    from .welcome import LaunchRequest
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "demo-tree.json"
 
@@ -1443,6 +1448,8 @@ class TrenApp(App[None]):
         cache: Path | None = None,
         error_log: Path | None = None,
         elaborator: Elaborator | None = None,
+        request: LaunchRequest | None = None,
+        recent_store: RecentStore | None = None,
     ) -> None:
         super().__init__()
         settings = Config() if settings is None else settings
@@ -1463,6 +1470,15 @@ class TrenApp(App[None]):
                     None if design_path is None else Path(design_path)
                 ),
             )
+        # The launch request that opened this session. When it is set, the
+        # recent row for the session follows the live state of the design.
+        self.session_request = request
+        self.recent_key = (
+            None if request is None else request.to_entry().key
+        )
+        self.recent_store = (
+            RecentStore() if recent_store is None else recent_store
+        )
         self._row_colors: dict[str, str] = {}
         self.yanked: list[str] = []
         self.yank_format: PathFormat = BY_NAME[settings.yank_format]
@@ -1696,6 +1712,26 @@ class TrenApp(App[None]):
             log.note(f"live elaborate: {manifest.name} candidate not applied")
             return
         self._publish_warnings(warnings)
+        self._record_recent()
+
+    def _record_recent(self) -> None:
+        """Make the session's recent row match the live project state.
+
+        The row replaces the request that opened the session, so a session
+        that adds sources or writes a design file keeps one row. A state-file
+        failure only writes a log note; the open design must still work.
+        """
+        request = self.session_request
+        project = self.project
+        if request is None or project is None:
+            return
+        entry = entry_from_project(project, name=request.name)
+        try:
+            self.recent_store.update(self.recent_key, entry)
+        except OSError as exc:
+            log.note(f"recent list not updated: {exc}")
+            return
+        self.recent_key = entry.key
 
     def _publish_warnings(self, warnings: list[str]) -> None:
         """Make the warnings describe the live design and show each one."""
@@ -4172,6 +4208,7 @@ class TrenApp(App[None]):
         self._discard_draft()
         self.design_out_of_sync = False
         self._record_design_digest()
+        self._record_recent()
         self.notify(f"wrote design file {written}", timeout=6, markup=False)
 
     def _set_design_digest(self, digest: DesignDigest | None) -> None:
@@ -4523,6 +4560,7 @@ class TrenApp(App[None]):
         self._select_path(path)
         self._publish_warnings(warnings)
         self._refresh_status()
+        self._record_recent()
         self.notify(
             f"kept {added}; {module} is still unresolved",
             title="source kept",

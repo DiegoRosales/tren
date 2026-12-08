@@ -323,7 +323,11 @@ class RunWiringTests(unittest.TestCase):
                 "tren.bringup.load_config", return_value=_loaded()
             ), mock.patch(
                 "tren.bringup.load_target", return_value=(manifest, design)
-            ), mock.patch("tren.bringup.run_tui"), redirect_stdout(io.StringIO()):
+            ), mock.patch(
+                "tren.bringup.record_open"
+            ), mock.patch(
+                "tren.bringup.run_tui"
+            ), redirect_stdout(io.StringIO()):
                 code = main(["a.sv", "--log", str(path)])
             text = path.read_text(encoding="utf-8")
         self.assertEqual(code, 0)
@@ -342,7 +346,11 @@ class RunWiringTests(unittest.TestCase):
                 "tren.bringup.load_config", return_value=_loaded()
             ), mock.patch(
                 "tren.bringup.load_target", return_value=(manifest, design)
-            ), mock.patch("tren.bringup.run_tui"), redirect_stdout(io.StringIO()):
+            ), mock.patch(
+                "tren.bringup.record_open"
+            ), mock.patch(
+                "tren.bringup.run_tui"
+            ), redirect_stdout(io.StringIO()):
                 code = main(["a.sv", "--nolog"])
             self.assertEqual(code, 0)
             self.assertFalse(path.exists())

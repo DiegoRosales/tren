@@ -8,7 +8,8 @@ program disagree, the program is correct.
 
 | Command | Purpose |
 |---|---|
-| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a manifest or a design file, elaborate it, and open the TUI. |
+| `tren` | With no command in a terminal, open the welcome screen. Without a terminal, print the usage text. |
+| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a manifest or a design file, elaborate it, and open the TUI. With no target in a terminal, open the welcome screen. |
 | `tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Write a design manifest, or a design file with `--out <name>.tren.toml`. Do not open the TUI. |
 | `tren elaborate <manifest>` | Build the IR from a manifest (JSON or `.tren.toml`) and print a summary. Do not open the TUI. |
 | `tren stub <manifest>` | Write the black-box declarations inferred for a manifest (JSON or `.tren.toml`). |
@@ -18,6 +19,64 @@ program disagree, the program is correct.
 Run `tren --help` for the short usage text. Run `tren <command> --help` for
 the options of one command. A target alone is not a command: `tren rtl` stops
 with an error, and `tren open rtl` opens the design.
+
+## Start with no project
+
+Run `tren` with no command. TREN opens the welcome screen only when standard
+input and standard output are both terminals. Without a terminal, `tren`
+prints the usage text and exits 0. A leading `--log PATH` or `--nolog` applies
+to the welcome screen and to the session it opens.
+
+The same rule applies to `tren open` with no target and no `-f`/`--file`. A
+terminal opens the welcome screen. Without a terminal, the command stops with
+an error and exit status 2, the same as before.
+
+The welcome screen supplies its own target, top, name, defines, parameters
+and format. For `tren open` with no target, `--out`, `--name`, `--top`, `-D`,
+`-G` and `--format` therefore do not apply to the welcome session. `--root`,
+`--cache`, `--refresh`, `--error-log` and the log options do.
+
+The welcome screen has two menus. The top menu holds the three ways to start
+a session. The bottom menu holds the recent projects, newest first. Press
+`tab` or `shift+tab` to switch between them. The active menu has the brighter
+border, and `j`/`k` and the arrow keys move inside it only.
+
+| Action | Input |
+|---|---|
+| Open a Vivado project | A `.xpr` file or a project directory. |
+| Open a single RTL file | The source file, then the top module. An empty top answer means `top`. |
+| Open a TREN design file or JSON manifest | A `.tren.toml` design file or a JSON manifest. |
+
+In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
+the current directory. The prompt fills with the selected path and stays open
+for an edit or a second `enter`. The top-module prompt has no picker.
+
+| Key | Effect |
+|---|---|
+| `tab` `shift+tab` | Switch between the start menu and the recent menu. |
+| `j` `k` or the arrow keys | Move inside the active menu. |
+| `enter` | Open the highlighted row of the active menu. |
+| `1` `2` `3` | Start the action with that number. |
+| `x` | Forget the highlighted recent entry. In the start menu, do nothing. |
+| `ctrl+f` | Pick a path in a path prompt. |
+| `escape` `q` | Quit. |
+
+`x` changes only the recent list. It never deletes a project file, a design
+file, a manifest, or a cache entry. A load failure returns to the welcome
+screen with a short message. A backend failure also shows the path of the
+error log. Quitting the explorer exits TREN; it does not return to the
+welcome screen.
+
+A successful open from `tren`, `tren open <target>`, or the welcome screen is
+stored in XDG state. The list is capped at 12 entries and deduplicated by the
+launch request. A session keeps one row, and that row follows the live state:
+added sources join the file list of a session that has no design file, and
+they are written into the design file or manifest of a session that has one.
+A written design file becomes the target of its row. The path is
+`$XDG_STATE_HOME/tren/recent.json`, or
+`~/.local/state/tren/recent.json` when `XDG_STATE_HOME` is unset or not
+absolute. `TREN_RECENT_FILE` overrides the path for tests and unusual
+installs. A file that a newer TREN wrote is read but not overwritten.
 
 ## Global options
 
@@ -52,11 +111,12 @@ tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
 
 `<target>` is a JSON manifest, a `.tren.toml` design file, a `.f` filelist, a
 single `.sv` or `.v` file, a source directory, or a Vivado `.xpr`. Give a
-target or at least one `-f`/`--file`; the command stops when it gets neither
-or both. A `-f` path resolves from the current directory, the same as
-`<target>`. `--root` anchors the paths stored in the manifest and the tool
-calls, not the input paths. A missing file warns and is skipped; the command
-stops when every listed file is missing.
+target or at least one `-f`/`--file`; the command stops when it gets both. In
+a terminal, no target and no `-f` opens the welcome screen; without a
+terminal, the command stops with an error. A `-f` path resolves from the
+current directory, the same as `<target>`. `--root` anchors the paths stored
+in the manifest and the tool calls, not the input paths. A missing file warns
+and is skipped; the command stops when every listed file is missing.
 
 A directory that holds exactly one design file uses that file. More than one
 design file stops with an error. A design file and a `.f` filelist also stop
@@ -277,7 +337,9 @@ enough.
 | `EDITOR` | Editor command when `TREN_EDITOR` is unset. |
 | `VISUAL` | Editor command when `TREN_EDITOR` and `EDITOR` are unset. |
 | `XDG_CONFIG_HOME` | Base for the user configuration file. A relative value is ignored. |
-| `HOME` | Base for `~/.config/tren/config.toml` when `XDG_CONFIG_HOME` is unset. |
+| `XDG_STATE_HOME` | Base for the recent-project list. A relative value is ignored. |
+| `HOME` | Base for `~/.config/tren/config.toml` when `XDG_CONFIG_HOME` is unset, and for `~/.local/state/tren/recent.json` when `XDG_STATE_HOME` is unset. |
+| `TREN_RECENT_FILE` | Override the recent-project list path. Tests and unusual installs use it. |
 | `TREN_SYSTEM_CONFIG` | Override the system configuration path. Tests and unusual installs use it. |
 | `TREN_USER_CONFIG` | Override the user configuration path. |
 | `TREN_PROJECT_CONFIG` | Override the project configuration path. |

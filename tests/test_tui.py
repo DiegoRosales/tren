@@ -49,6 +49,8 @@ from tren.ir import (
 )
 from tren.manifest import Manifest  # noqa: E402
 from tren.picker import PickerError  # noqa: E402
+from tren.recent import RecentStore  # noqa: E402
+from tren.welcome import LaunchRequest  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
     DesignFileScreen,
@@ -3908,6 +3910,89 @@ def _worker_design(port_name: str) -> Design:
             ),
         ),
     )
+
+
+class RecentUpdateTests(unittest.IsolatedAsyncioTestCase):
+    """The session keeps one recent row, and it shows the live state."""
+
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory(prefix="tren-recent-tui-")
+        self.addCleanup(self.td.cleanup)
+        self.root = Path(self.td.name)
+        self.store = RecentStore(self.root / "state" / "recent.json")
+
+    def _app(self, request: LaunchRequest) -> TrenApp:
+        (self.root / "top.sv").write_text("")
+        manifest = Manifest(sources=("top.sv",), top="top", name="memory")
+        return TrenApp(
+            _add_design(resolved=False),
+            root=self.root,
+            settings=Config(),
+            manifest=manifest,
+            request=request,
+            recent_store=self.store,
+        )
+
+    async def test_a_request_names_the_recorded_row(self) -> None:
+        source = (self.root / "top.sv").resolve()
+        request = LaunchRequest(target=source, top="top", root=self.root)
+        self.store.add(request.to_entry())
+        app = self._app(request)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertIs(app.session_request, request)
+            self.assertEqual(app.recent_key, request.to_entry().key)
+            self.assertEqual(len(self.store.load()), 1)
+
+    async def test_added_sources_update_the_same_row(self) -> None:
+        source = (self.root / "top.sv").resolve()
+        extra = (self.root / "extra.sv").resolve()
+        request = LaunchRequest(target=source, top="top", root=self.root)
+        self.store.add(request.to_entry())
+        app = self._app(request)
+        extra.write_text("")
+        new = _add_design(resolved=True)
+        app.elaborator = lambda candidate, warnings_out: new
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+            await pilot.press(*"extra.sv")
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.press("ctrl+enter")
+            await _wait_for(
+                pilot,
+                lambda: app.elaborating is None and app.project.manifest.sources
+                == ("top.sv", "extra.sv"),
+            )
+
+        entries = self.store.load()
+        self.assertEqual(len(entries), 1)
+        self.assertIsNone(entries[0].target)
+        self.assertEqual(entries[0].files, (str(source), str(extra)))
+        self.assertEqual(entries[0].top, "top")
+        self.assertEqual(app.recent_key, entries[0].key)
+
+    async def test_writing_a_design_file_updates_the_row(self) -> None:
+        source = (self.root / "top.sv").resolve()
+        request = LaunchRequest(target=source, top="top", root=self.root)
+        self.store.add(request.to_entry())
+        app = self._app(request)
+        design = self.root / "design.tren.toml"
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app._design_saved(design)
+            await pilot.pause()
+
+        entries = self.store.load()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].target, design.resolve())
+        self.assertEqual(entries[0].files, ())
+        self.assertIsNone(entries[0].top)
+        self.assertEqual(app.recent_key, entries[0].key)
 
 
 async def _wait_for(pilot, predicate, timeout: float = 5.0) -> None:
