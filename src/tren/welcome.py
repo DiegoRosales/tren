@@ -156,13 +156,13 @@ class Action:
 
 
 ACTIONS: tuple[Action, ...] = (
-    Action("vivado", "Open a Vivado project", "vivado"),
-    Action("rtl", "Open a single RTL file", "auto"),
     Action(
         "design",
         "Open a TREN design file (.tren.toml) or JSON manifest",
         "auto",
     ),
+    Action("rtl", "Open a single RTL file", "auto"),
+    Action("vivado", "Open a Vivado project", "vivado"),
 )
 
 
