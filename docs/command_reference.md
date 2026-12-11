@@ -48,8 +48,10 @@ border, and `j`/`k` and the arrow keys move inside it only.
 | Open a TREN design file or JSON manifest | A `.tren.toml` design file or a JSON manifest. |
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
-the current directory. The prompt fills with the selected path and stays open
-for an edit or a second `enter`. The top-module prompt has no picker.
+the current directory. The picker opens before the file walk ends, so matches
+appear while the tree is still being searched. The prompt fills with the
+selected path and stays open for an edit or a second `enter`. The top-module
+prompt has no picker.
 
 | Key | Effect |
 |---|---|

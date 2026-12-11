@@ -43,7 +43,8 @@ required versions.
 `A` and `F` use `fzf` to pick source files. `a` and `f` take typed paths
 instead. Without `fzf`, `A` and `F` open the typed input and say why. Inside
 the `a` or `f` input, `ctrl+f` opens the same picker and adds the selected
-files to the pending batch.
+files to the pending batch. The picker opens before the file walk ends, so
+matches appear while the tree is still being searched.
 
 For a local checkout, run the example from the repository root:
 
@@ -135,7 +136,9 @@ The three actions are:
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
 the current directory: project files, RTL files, or design files and
-manifests. Type a directory by hand when the picker cannot see it.
+manifests. The picker opens before the file walk ends, so matches appear while
+the tree is still being searched. Type a directory by hand when the picker
+cannot see it.
 
 A failed load returns to the welcome screen with a short message. A backend
 failure also shows the path of the error log. Quitting the explorer exits

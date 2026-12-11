@@ -11,6 +11,8 @@ import os
 import shlex
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -169,6 +171,14 @@ class PickSourcesTests(unittest.TestCase):
                 pick_sources(root, fzf=script)
             self.assertIn("fzf failed: boom", str(caught.exception))
 
+    def test_an_fzf_error_on_an_empty_root_still_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script = self._script(root, "echo 'boom' >&2\nexit 2\n")
+            with self.assertRaises(PickerError) as caught:
+                pick_sources(root, fzf=script)
+            self.assertIn("fzf failed: boom", str(caught.exception))
+
     def test_a_missing_fzf_raises_picker_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -203,6 +213,103 @@ class PickSourcesTests(unittest.TestCase):
             (root / "notes.txt").write_text("")
             script = self._script(root, "printf 'a.sv\\0'\n")
             self.assertEqual(pick_sources(root, fzf=script), [])
+
+
+class StreamingTests(unittest.TestCase):
+    def _script(self, root: Path, body: str) -> Path:
+        script = root / "fake-fzf"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+        return script
+
+    def test_fzf_starts_before_the_walk_ends(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            marker = root / "started"
+            release = threading.Event()
+            result: dict[str, list[Path] | None] = {}
+
+            def slow_walk(
+                root: str | Path, *, skip: tuple[Path, ...] = ()
+            ):
+                yield Path(root) / "a.sv"
+                release.wait(5)
+                yield Path(root) / "b.sv"
+
+            script = self._script(
+                root,
+                f"touch {shlex.quote(str(marker))}\n"
+                "cat > /dev/null\n"
+                "exit 130\n",
+            )
+
+            def run() -> None:
+                result["paths"] = pick_sources(root, fzf=script)
+
+            thread = threading.Thread(target=run)
+            with mock.patch("tren.picker.iter_source_candidates", slow_walk):
+                thread.start()
+                try:
+                    deadline = time.monotonic() + 5
+                    while not marker.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(
+                        marker.exists(), "fzf did not start before the walk ended"
+                    )
+                    self.assertTrue(thread.is_alive())
+                finally:
+                    release.set()
+                    thread.join(5)
+            self.assertIsNone(result["paths"])
+
+    def test_an_abort_does_not_wait_for_a_slow_walk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            release = threading.Event()
+
+            def slow_walk(
+                root: str | Path, *, skip: tuple[Path, ...] = ()
+            ):
+                yield Path(root) / "a.sv"
+                release.wait(30)
+
+            script = self._script(root, "exit 130\n")
+            started = time.monotonic()
+            try:
+                with mock.patch(
+                    "tren.picker.iter_source_candidates", slow_walk
+                ):
+                    self.assertIsNone(pick_sources(root, fzf=script))
+            finally:
+                release.set()
+            self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_a_walk_failure_stops_fzf_and_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def broken_walk(
+                root: str | Path, *, skip: tuple[Path, ...] = ()
+            ):
+                yield Path(root) / "a.sv"
+                raise OSError("walk failed")
+
+            script = root / "fake-fzf"
+            script.write_text(
+                f"#!{sys.executable}\n"
+                "import sys, time\n"
+                "sys.stdin.buffer.read()\n"
+                "time.sleep(3)\n"
+            )
+            script.chmod(0o755)
+            started = time.monotonic()
+            with mock.patch(
+                "tren.picker.iter_source_candidates", broken_walk
+            ):
+                with self.assertRaises(PickerError) as caught:
+                    pick_sources(root, fzf=script)
+            self.assertIn("walk failed", str(caught.exception))
+            self.assertLess(time.monotonic() - started, 2.0)
 
 
 class PickPathsTests(unittest.TestCase):

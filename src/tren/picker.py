@@ -15,7 +15,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from .importer import SOURCE_SUFFIXES
@@ -60,6 +62,38 @@ def fzf_path() -> Path | None:
     return Path(found) if found else None
 
 
+def _walk(root: Path, skip: Iterable[str | Path]) -> Iterator[tuple[Path, list[str]]]:
+    """Walk root once, in sorted directory order, and prune the skipped trees.
+
+    A symlinked directory is not followed, so a link cycle cannot hang the
+    walk. The names in each directory are sorted, so one walk is repeatable.
+    """
+    root = Path(root).resolve()
+    skipped = {Path(path).resolve() for path in skip}
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in SKIP_DIRS and (current / name).resolve() not in skipped
+        )
+        yield current, sorted(filenames)
+
+
+def iter_source_candidates(
+    root: str | Path, *, skip: Iterable[str | Path] = ()
+) -> Iterator[Path]:
+    """Yield every ``.sv`` and ``.v`` file under root in walk order.
+
+    The walk skips the directories in ``SKIP_DIRS``. ``skip`` names further
+    directories, such as the session cache.
+    """
+    for current, filenames in _walk(Path(root), skip):
+        for name in filenames:
+            if Path(name).suffix in SOURCE_SUFFIXES:
+                yield current / name
+
+
 def source_candidates(
     root: str | Path, *, skip: Iterable[str | Path] = ()
 ) -> list[Path]:
@@ -69,22 +103,7 @@ def source_candidates(
     directories, such as the session cache. A symlinked directory is not
     followed, so a link cycle cannot hang the picker.
     """
-    root = Path(root).resolve()
-    skipped = {Path(path).resolve() for path in skip}
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        current = Path(dirpath)
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in SKIP_DIRS and (current / name).resolve() not in skipped
-        )
-        found.extend(
-            current / name
-            for name in filenames
-            if Path(name).suffix in SOURCE_SUFFIXES
-        )
-    return sorted(found)
+    return sorted(iter_source_candidates(root, skip=skip))
 
 
 def fzf_command(fzf: str | Path) -> list[str]:
@@ -120,6 +139,38 @@ def selection_from_output(output: str, root: str | Path) -> list[Path]:
     return paths
 
 
+def iter_path_candidates(
+    root: str | Path,
+    *,
+    suffixes: Iterable[str] = (),
+    include_dirs: bool = False,
+    skip: Iterable[str | Path] = (),
+    exclude: Callable[[Path], bool] | None = None,
+) -> Iterator[Path]:
+    """Yield every path under root that matches, in walk order.
+
+    A suffix matches when the file name ends with it, so a compound suffix
+    such as ``.tren.toml`` works. A suffix without a leading dot gets one.
+    ``include_dirs`` adds every directory below the root, except the root
+    itself. ``exclude`` drops a path that the caller cannot open, such as the
+    bare ``.tren.toml`` project configuration file.
+    """
+    root = Path(root).resolve()
+    wanted = tuple(
+        suffix if suffix.startswith(".") else f".{suffix}"
+        for suffix in suffixes
+    )
+    for current, filenames in _walk(root, skip):
+        if include_dirs and current != root:
+            yield current
+        for name in filenames:
+            path = current / name
+            if exclude is not None and exclude(path):
+                continue
+            if any(name.endswith(suffix) for suffix in wanted):
+                yield path
+
+
 def path_candidates(
     root: str | Path,
     *,
@@ -138,30 +189,15 @@ def path_candidates(
     ``SKIP_DIRS`` and the directories in ``skip``, and it does not follow a
     symlinked directory.
     """
-    root = Path(root).resolve()
-    skipped = {Path(path).resolve() for path in skip}
-    wanted = tuple(
-        suffix if suffix.startswith(".") else f".{suffix}"
-        for suffix in suffixes
-    )
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        current = Path(dirpath)
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in SKIP_DIRS
-            and (current / name).resolve() not in skipped
+    return sorted(
+        iter_path_candidates(
+            root,
+            suffixes=suffixes,
+            include_dirs=include_dirs,
+            skip=skip,
+            exclude=exclude,
         )
-        if include_dirs and current != root:
-            found.append(current)
-        for name in filenames:
-            path = current / name
-            if exclude is not None and exclude(path):
-                continue
-            if any(name.endswith(suffix) for suffix in wanted):
-                found.append(path)
-    return sorted(found)
+    )
 
 
 def path_fzf_command(fzf: str | Path) -> list[str]:
@@ -176,6 +212,97 @@ def path_fzf_command(fzf: str | Path) -> list[str]:
         "--header",
         PATH_HEADER,
     ]
+
+
+def _run_picker(
+    command: list[str],
+    root: Path,
+    candidates: Iterator[Path],
+) -> list[Path] | None:
+    """Run fzf and feed the candidates while it starts.
+
+    The feeder runs in its own thread, so fzf shows its interface before the
+    walk ends. The walk already pruned the trees in ``SKIP_DIRS``. When the
+    walk finds no candidate, the feeder stops fzf and the result is an empty
+    list.
+    """
+    try:
+        proc = subprocess.Popen(
+            command,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
+    except OSError as exc:
+        raise PickerError(f"could not run fzf: {exc}") from exc
+    stdin = proc.stdin
+    if stdin is None:
+        raise PickerError("could not open fzf input")
+    # communicate() must not close the pipe that the feeder still writes to.
+    proc.stdin = None
+    empty = threading.Event()
+    stopped = threading.Event()
+    failure: list[Exception] = []
+
+    def feed() -> None:
+        count = 0
+        try:
+            for path in candidates:
+                if stopped.is_set():
+                    return
+                stdin.write(os.path.relpath(path, root))
+                stdin.write("\0")
+                # A flush per path lets fzf show the first matches at once.
+                stdin.flush()
+                count += 1
+        except (BrokenPipeError, ValueError):
+            return
+        except Exception as exc:  # Stop fzf, then report the walk failure.
+            failure.append(exc)
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        finally:
+            try:
+                stdin.close()
+            except (BrokenPipeError, ValueError):
+                pass
+        if count == 0 and not failure:
+            empty.set()
+            # Give fzf a moment to report its own failure before we stop it.
+            deadline = time.monotonic() + 0.25
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    feeder = threading.Thread(
+        target=feed, name="tren-picker-feed", daemon=True
+    )
+    feeder.start()
+    stdout, stderr = proc.communicate()
+    # Stop the walk, but do not wait for a slow directory listing to end.
+    stopped.set()
+    feeder.join(timeout=0.25)
+    if failure:
+        raise PickerError(f"could not read {root}: {failure[0]}")
+    if empty.is_set() and proc.returncode in (0, 1, 130, -15):
+        return []
+    if proc.returncode in (1, 130):
+        return None
+    if proc.returncode != 0:
+        detail = (stderr or "").strip().splitlines()
+        reason = detail[0] if detail else f"exit status {proc.returncode}"
+        raise PickerError(f"fzf failed: {reason}")
+    return selection_from_output(stdout, root)
 
 
 def pick_paths(
@@ -198,36 +325,14 @@ def pick_paths(
     executable = fzf_path() if fzf is None else Path(fzf)
     if executable is None:
         raise PickerError("fzf not found")
-    candidates = path_candidates(
+    candidates = iter_path_candidates(
         root,
         suffixes=suffixes,
         include_dirs=include_dirs,
         skip=skip,
         exclude=exclude,
     )
-    if not candidates:
-        return []
-    lines = [os.path.relpath(path, root) for path in candidates]
-    try:
-        proc = subprocess.run(
-            path_fzf_command(executable),
-            cwd=root,
-            input="\0".join(lines) + "\0",
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            check=False,
-        )
-    except OSError as exc:
-        raise PickerError(f"could not run fzf: {exc}") from exc
-    if proc.returncode in (1, 130):
-        return None
-    if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        reason = detail[0] if detail else f"exit status {proc.returncode}"
-        raise PickerError(f"fzf failed: {reason}")
-    return selection_from_output(proc.stdout, root)
+    return _run_picker(path_fzf_command(executable), root, candidates)
 
 
 def pick_sources(
@@ -249,27 +354,6 @@ def pick_sources(
     executable = fzf_path() if fzf is None else Path(fzf)
     if executable is None:
         raise PickerError("fzf not found")
-    candidates = source_candidates(root, skip=skip)
-    if not candidates:
-        return []
-    lines = [os.path.relpath(path, root) for path in candidates]
-    try:
-        proc = subprocess.run(
-            fzf_command(executable),
-            cwd=root,
-            input="\0".join(lines) + "\0",
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            check=False,
-        )
-    except OSError as exc:
-        raise PickerError(f"could not run fzf: {exc}") from exc
-    if proc.returncode in (1, 130):
-        return None
-    if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        reason = detail[0] if detail else f"exit status {proc.returncode}"
-        raise PickerError(f"fzf failed: {reason}")
-    return selection_from_output(proc.stdout, root)
+    return _run_picker(
+        fzf_command(executable), root, iter_source_candidates(root, skip=skip)
+    )

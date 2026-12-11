@@ -37,8 +37,9 @@ The top menu starts a session:
 - Open a TREN design file or JSON manifest: give the path.
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
-the current directory. Type a directory by hand when the picker cannot see
-it.
+the current directory. The picker opens before the file walk ends, so matches
+appear while the tree is still being searched. Type a directory by hand when
+the picker cannot see it.
 
 The recent menu follows the live session. When you add source files with `a`,
 `A`, `f`, or `F`, a session with no design file keeps the new file list, and
