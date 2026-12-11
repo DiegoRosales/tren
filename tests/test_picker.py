@@ -116,6 +116,20 @@ class CommandTests(unittest.TestCase):
         self.assertIn("tab: add, enter: apply", argv)
         self.assertIn("{}", argv[argv.index("--preview") + 1])
 
+    def test_a_query_fills_the_search_box(self) -> None:
+        argv = fzf_command("/usr/bin/fzf", query="ram_model")
+        self.assertIn("--query=ram_model", argv)
+        self.assertNotIn("--no-extended", argv)
+
+    def test_a_trailing_dollar_in_the_name_is_a_literal_query(self) -> None:
+        argv = fzf_command("/usr/bin/fzf", query="ram_model$")
+        self.assertIn("--query=ram_model$", argv)
+        self.assertIn("--no-extended", argv)
+
+    def test_no_query_leaves_the_search_box_empty(self) -> None:
+        argv = fzf_command("/usr/bin/fzf")
+        self.assertFalse(any(arg.startswith("--query") for arg in argv))
+
 
 class PickSourcesTests(unittest.TestCase):
     def _script(self, root: Path, body: str) -> Path:
@@ -147,6 +161,23 @@ class PickSourcesTests(unittest.TestCase):
                 captured.read_text().split("\0")[:-1],
                 ["a.sv", os.path.join("sub", "b.v")],
             )
+
+    def test_passes_the_query_to_fzf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "ram_model.sv").write_text("")
+            captured = root / "argv"
+            script = self._script(
+                root,
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(captured))}\n"
+                "printf 'ram_model.sv\\0'\n",
+            )
+
+            self.assertEqual(
+                pick_sources(root, fzf=script, query="ram_model"),
+                [(root / "ram_model.sv").resolve()],
+            )
+            self.assertIn("--query=ram_model", captured.read_text().split())
 
     def test_an_abort_returns_none(self) -> None:
         with tempfile.TemporaryDirectory() as td:

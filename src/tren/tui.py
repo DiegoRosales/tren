@@ -157,9 +157,10 @@ Elaborator = Callable[[Manifest, list[str]], Design]
 # never a candidate that is still pending or discarded.
 Commit = Callable[[Manifest, Design, list[str]], bool]
 
-# The source-file picker seam: a session root in, selected paths out. None
-# means the user aborted. The default runs fzf; a test injects a fake.
-Pick = Callable[[Path], list[Path] | None]
+# The source-file picker seam: a session root and an optional search query in,
+# selected paths out. None means the user aborted. The default runs fzf; a
+# test injects a fake.
+Pick = Callable[[Path, str | None], list[Path] | None]
 
 # The editor seam: a full argv in, the editor runs. The default suspends the
 # app and calls the process; a test injects a fake.
@@ -968,7 +969,8 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
         fzf is optional. Without it the input still works, so the modal says
         why and stays open. Picked paths join paths already typed, and one
         commit re-elaborates once. An abort or an empty pick leaves the
-        batch as it was.
+        batch as it was. A resolve target fills the fzf search box with the
+        module name.
         """
         app = self._app  # type: ignore[attr-defined]
         if fzf_path() is None:
@@ -980,8 +982,9 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
                 markup=False,
             )
             return
+        query = self.target if app._settings.picker_module_query else None
         try:
-            paths = app._pick_sources(self.root)
+            paths = app._pick_sources(self.root, query=query)
         except PickerError as exc:
             app.notify(
                 str(exc),
@@ -3933,7 +3936,10 @@ class TrenApp(App[None]):
             )
             return
         try:
-            paths = self._pick_sources(project.root)
+            paths = self._pick_sources(
+                project.root,
+                query=module if self._settings.picker_module_query else None,
+            )
         except PickerError as exc:
             self.notify(
                 f"{exc}; press f to type paths",
@@ -4481,28 +4487,33 @@ class TrenApp(App[None]):
         """Session end: remove the session-only design draft."""
         self._discard_draft(refresh=False)
 
-    def _default_picker(self, root: Path) -> list[Path] | None:
+    def _default_picker(
+        self, root: Path, query: str | None = None
+    ) -> list[Path] | None:
         """Run fzf over the session root and skip the session cache."""
         project = self.project
         skip: tuple[Path, ...] = ()
         if project is not None:
             cache = project.cache
             skip = (cache if cache.is_absolute() else Path.cwd() / cache,)
-        return pick_sources(root, skip=skip)
+        return pick_sources(root, skip=skip, query=query)
 
-    def _pick_sources(self, root: Path) -> list[Path] | None:
+    def _pick_sources(
+        self, root: Path, query: str | None = None
+    ) -> list[Path] | None:
         """Run the picker over root, restoring the terminal for real fzf.
 
-        fzf needs the terminal that textual is using, so the app suspends
-        while it runs. A Pilot driver cannot suspend; its test injects a
-        picker that returns the selection directly.
+        ``query`` fills the fzf search box at start. fzf needs the terminal
+        that textual is using, so the app suspends while it runs. A Pilot
+        driver cannot suspend; its test injects a picker that returns the
+        selection directly.
         """
         driver = getattr(self, "_driver", None)
         can_suspend = driver is not None and getattr(driver, "can_suspend", False)
         if not can_suspend:
-            return self.picker(root)
+            return self.picker(root, query)
         with self.suspend():
-            return self.picker(root)
+            return self.picker(root, query)
 
     def _add_sources_chosen(self, paths: list[Path] | None) -> None:
         """Commit one batch of added source files and rebuild once."""

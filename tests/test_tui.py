@@ -1215,7 +1215,9 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
             app.elaborator = fake
             picked: list[Path] = []
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 picked.append(path)
                 return [(root / "a.sv").resolve(), (root / "b.v").resolve()]
 
@@ -1270,7 +1272,9 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
             )
             picked: list[Path] = []
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 picked.append(path)
                 return None
 
@@ -1310,7 +1314,9 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
                 manifest=Manifest(sources=("top.sv",)),
             )
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 raise PickerError("fzf failed: boom")
 
             app.picker = picker
@@ -1356,7 +1362,7 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
                 settings=Config(),
                 manifest=Manifest(sources=("top.sv",)),
             )
-            app.picker = lambda path: []
+            app.picker = lambda path, query=None: []
             notes: list[tuple[str, dict]] = []
             app.notify = lambda message, **kwargs: notes.append(
                 (message, kwargs)
@@ -1415,6 +1421,98 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
         app.notify = lambda message, **kwargs: notes.append((message, kwargs))
         return notes
 
+    async def test_F_fills_the_picker_with_the_module_name(self) -> None:
+        old = _add_design(resolved=False)
+        app = TrenApp(
+            old,
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        queries: list[str | None] = []
+        app.picker = lambda path, query=None: queries.append(query)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.press("F")
+                await pilot.pause()
+
+        self.assertEqual(queries, ["ram_model"])
+
+    async def test_the_f_box_ctrl_f_fills_the_picker_too(self) -> None:
+        old = _add_design(resolved=False)
+        app = TrenApp(
+            old,
+            root=Path("/project"),
+            settings=Config(),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        queries: list[str | None] = []
+        app.picker = lambda path, query=None: queries.append(query)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.press("f")
+                await pilot.pause()
+                await pilot.press("ctrl+f")
+                await pilot.pause()
+
+        self.assertEqual(queries, ["ram_model"])
+
+    async def test_the_setting_off_leaves_the_picker_query_empty(self) -> None:
+        old = _add_design(resolved=False)
+        app = TrenApp(
+            old,
+            root=Path("/project"),
+            settings=Config(picker_module_query=False),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        queries: list[str | None] = []
+        app.picker = lambda path, query=None: queries.append(query)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.press("F")
+                await pilot.pause()
+
+        self.assertEqual(queries, [None])
+
+    async def test_the_setting_off_also_empties_the_f_box_query(self) -> None:
+        old = _add_design(resolved=False)
+        app = TrenApp(
+            old,
+            root=Path("/project"),
+            settings=Config(picker_module_query=False),
+            manifest=Manifest(sources=("top.sv",)),
+        )
+        queries: list[str | None] = []
+        app.picker = lambda path, query=None: queries.append(query)
+
+        with mock.patch(
+            "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
+        ):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                self.assertTrue(app._select_path("top.u_ram"))
+                await pilot.press("f")
+                await pilot.pause()
+                await pilot.press("ctrl+f")
+                await pilot.pause()
+
+        self.assertEqual(queries, [None])
+
     async def test_F_commits_a_file_that_resolves_the_scope(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1426,7 +1524,9 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             calls: list[Manifest] = []
             picked: list[Path] = []
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 picked.append(path)
                 return [(root / "ram_model.sv").resolve()]
 
@@ -1681,7 +1781,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     sources=("top.sv",), top="top", name="memory"
                 ),
             )
-            app.picker = lambda path: [
+            app.picker = lambda path, query=None: [
                 (root / "a.sv").resolve(),
                 (root / "b.v").resolve(),
             ]
@@ -1735,7 +1835,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 manifest=manifest,
                 design_path=design_path,
             )
-            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.picker = lambda path, query=None: [(root / "other.sv").resolve()]
             app.elaborator = fake
             app.last_warnings = ["live warning"]
             notes = self._collect(app)
@@ -1804,7 +1904,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                         sources=("top.sv",), top="top", name="memory"
                     ),
                 )
-                app.picker = lambda path: [(root / "other.sv").resolve()]
+                app.picker = lambda path, query=None: [(root / "other.sv").resolve()]
                 app.elaborator = fake
                 app.last_warnings = ["live warning"]
                 notes = self._collect(app)
@@ -1855,7 +1955,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             manifest=Manifest(sources=("top.sv",)),
         )
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1880,7 +1980,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
         )
         app._user_cut.add("top.u_ram")
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1904,7 +2004,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             manifest=Manifest(sources=("top.sv",)),
         )
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1931,7 +2031,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             if cut:
                 app._user_cut.add("top.u_ram")
             picked: list[Path] = []
-            app.picker = lambda path: picked.append(path)
+            app.picker = lambda path, query=None: picked.append(path)
             notes = self._collect(app)
 
             async with app.run_test(size=(100, 30)) as pilot:
@@ -1967,7 +2067,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             manifest=Manifest(sources=("top.sv",)),
         )
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -1994,7 +2094,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
         app = TrenApp(
             old, root=Path("/project"), settings=Config(), manifest=manifest
         )
-        app.picker = lambda path: None
+        app.picker = lambda path, query=None: None
         app.elaborator = fake
         notes = self._collect(app)
 
@@ -2023,7 +2123,9 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             old, root=Path("/project"), settings=Config(), manifest=manifest
         )
 
-        def picker(path: Path) -> list[Path] | None:
+        def picker(
+            path: Path, query: str | None = None
+        ) -> list[Path] | None:
             raise PickerError("fzf failed: boom")
 
         app.picker = picker
@@ -2060,7 +2162,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             manifest=Manifest(sources=("top.sv",)),
         )
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         with mock.patch("tren.tui.fzf_path", return_value=None):
@@ -2093,7 +2195,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
         )
         app.elaborating = "other"
         picked: list[Path] = []
-        app.picker = lambda path: picked.append(path)
+        app.picker = lambda path, query=None: picked.append(path)
         notes = self._collect(app)
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -2122,7 +2224,9 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 calls.append(candidate)
                 return new
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 picked.append(path)
                 return [(root / "other.sv").resolve()]
 
@@ -2174,7 +2278,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 settings=Config(),
                 manifest=Manifest(sources=("top.sv",)),
             )
-            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.picker = lambda path, query=None: [(root / "other.sv").resolve()]
             app.elaborator = fake
             hints: list[bool] = []
             app.action_help_quit = lambda: hints.append(True)
@@ -2224,7 +2328,7 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 manifest=manifest,
                 error_log=error_log,
             )
-            app.picker = lambda path: [(root / "other.sv").resolve()]
+            app.picker = lambda path, query=None: [(root / "other.sv").resolve()]
             app.elaborator = fake
             app.last_warnings = ["live warning"]
             notes = self._collect(app)
@@ -3704,7 +3808,9 @@ class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
             app.elaborator = fake
             picked: list[Path] = []
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 picked.append(path)
                 return [(root / "a.sv").resolve(), (root / "b.v").resolve()]
 
@@ -3759,7 +3865,7 @@ class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
                 old, root=root, settings=Config(), manifest=manifest
             )
             app.elaborator = fake
-            app.picker = lambda path: None
+            app.picker = lambda path, query=None: None
 
             with mock.patch(
                 "tren.tui.fzf_path", return_value=Path("/usr/bin/fzf")
@@ -3812,7 +3918,7 @@ class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
                 settings=Config(),
                 manifest=Manifest(sources=("top.sv",)),
             )
-            app.picker = lambda path: []
+            app.picker = lambda path, query=None: []
             notes: list[tuple[str, dict]] = []
             app.notify = lambda message, **kwargs: notes.append(
                 (message, kwargs)
@@ -3843,7 +3949,9 @@ class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
                 manifest=Manifest(sources=("top.sv",)),
             )
 
-            def picker(path: Path) -> list[Path] | None:
+            def picker(
+                path: Path, query: str | None = None
+            ) -> list[Path] | None:
                 raise PickerError("fzf failed: boom")
 
             app.picker = picker
@@ -4270,7 +4378,7 @@ endmodule
                 manifest=manifest,
                 cache=root / "cache",
             )
-            app.picker = lambda path: [(root / "ram_model.sv").resolve()]
+            app.picker = lambda path, query=None: [(root / "ram_model.sv").resolve()]
             notes: list[tuple[str, dict]] = []
             app.notify = lambda message, **kwargs: notes.append(
                 (message, kwargs)

@@ -87,6 +87,13 @@ OPTIONS: tuple[Option, ...] = (
         "it empty.",
     ),
     Option(
+        "picker.module_query",
+        "picker_module_query",
+        True,
+        "Start the file picker with the module name of the selected "
+        "unresolved scope in its search query.",
+    ),
+    Option(
         "tui.theme",
         "theme",
         "textual-dark",
@@ -172,6 +179,7 @@ class Config:
 
     cache_dir: str = ".cache/tren"
     editor_command: str = ""
+    picker_module_query: bool = True
     theme: str = "textual-dark"
     line_numbers: bool = True
     hierarchy_enabled: bool = True

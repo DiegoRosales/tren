@@ -193,6 +193,9 @@ tren open docs/examples/resolve-black-box/memory_top.sv --top memory_top
 Select `memory_top.u_memory` and press `f`. Type
 `docs/examples/resolve-black-box/ram_model.sv` and press enter, then press
 ctrl+enter to commit the batch. Press `F` to pick the file in fzf instead.
+`F` starts the picker with the module name in the search box. `ctrl+f` in the
+`f` box does the same. Clear or edit the query to see other files.
+`picker.module_query = false` starts the picker empty.
 TREN appends the files to the live manifest and elaborates the whole design
 once. The scope path decides the result:
 

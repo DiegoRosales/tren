@@ -106,12 +106,15 @@ def source_candidates(
     return sorted(iter_source_candidates(root, skip=skip))
 
 
-def fzf_command(fzf: str | Path) -> list[str]:
+def fzf_command(fzf: str | Path, *, query: str | None = None) -> list[str]:
     """The fzf command line: multi-select, NUL I/O, and a module preview.
 
-    Tab adds a file to the selection and enter commits the batch.
+    Tab adds a file to the selection and enter commits the batch. ``query``
+    fills the search box at start, so the picker opens on the matching file.
+    fzf reads a trailing ``$`` as a suffix anchor, and a SystemVerilog module
+    name can end in ``$``. A literal search keeps that name.
     """
-    return [
+    command = [
         str(fzf),
         "--multi",
         "--read0",
@@ -123,6 +126,11 @@ def fzf_command(fzf: str | Path) -> list[str]:
         "--preview-window",
         "up:3:wrap",
     ]
+    if query:
+        command.append(f"--query={query}")
+        if query.endswith("$"):
+            command.append("--no-extended")
+    return command
 
 
 def selection_from_output(output: str, root: str | Path) -> list[Path]:
@@ -340,12 +348,14 @@ def pick_sources(
     *,
     skip: Iterable[str | Path] = (),
     fzf: str | Path | None = None,
+    query: str | None = None,
 ) -> list[Path] | None:
     """Run fzf over the source files under root.
 
     Return the selected paths, or None when the user aborts or accepts no
     match. Return an empty list when root has no source file. Raise
-    ``PickerError`` when fzf cannot start or exits with an error.
+    ``PickerError`` when fzf cannot start or exits with an error. ``query``
+    fills the search box at start, so a module name selects its file.
 
     Filenames can hold bytes that are not valid UTF-8. The subprocess
     round-trips them through surrogate escapes instead of failing the picker.
@@ -355,5 +365,7 @@ def pick_sources(
     if executable is None:
         raise PickerError("fzf not found")
     return _run_picker(
-        fzf_command(executable), root, iter_source_candidates(root, skip=skip)
+        fzf_command(executable, query=query),
+        root,
+        iter_source_candidates(root, skip=skip),
     )
