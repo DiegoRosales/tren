@@ -211,6 +211,15 @@ is injected, so the test checks the bare path without a suspend. Layer 4
 still covers the shared suspend path through `e` and `E`; it does not drive
 `ctrl+e`.
 
+The command palette (`ctrl+p`) has its own coverage. `CommandPaletteTests` in
+`tests/test_tui.py` opens textual's palette, checks that a TREN row shows its
+key, filters the list, runs a command with `enter`, closes with `escape`,
+keeps ctrl+u off the tree, and refuses ctrl+p while the finder is open.
+`CommandMapTests` asserts that every `TrenApp` binding is either a `COMMANDS`
+row or a `COMMAND_EXCLUDED_ACTIONS` entry, and that each row's key is the key
+of its action. `make drive` repeats those steps in the rendered app. Layer 4
+does not drive the palette.
+
 ### Layer 4 - real terminal (`make roundtrip`, `make pane-cue`)
 
 Two tools, both on a real ptty inside a **private** tmux server (never

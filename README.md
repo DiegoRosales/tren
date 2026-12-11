@@ -210,6 +210,11 @@ declaration. The I/O pane shows resolved parameter values and port directions.
 
 The `?` key opens a cheatsheet. The full key map is below.
 
+Rarely used bindings hide in plain sight: press `ctrl+p` for the command
+palette, type a few letters, and every matching command shows the key that
+runs it. This is how you reach `X`, `;` or `ctrl+e` without memorising the
+footer.
+
 ### Keys
 
 All bindings work from any pane unless noted; `x` below means the active
@@ -244,6 +249,7 @@ pane.
 | `;` | dump the current trace path as text |
 | `e` | open $EDITOR at the selection's declaration - a scope's instantiation in its parent, a port/net's own declaration |
 | `E` | open $EDITOR at the module definition (the module's declaration line); on a top module both e and E land there |
+| `ctrl+p` | open the command palette: type to fuzzy find a command, the row shows its key, enter runs it |
 | `?` | open this navigation cheatsheet |
 | `q` | quit |
 

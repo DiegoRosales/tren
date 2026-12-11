@@ -21,11 +21,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import ListView
+from textual.command import CommandPalette
+from textual.widgets import ListView, OptionList
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.cache import IrCache  # noqa: E402
+from tren.commands import command_prompt  # noqa: E402
 from tren.config import Config  # noqa: E402
 from tren.designfile import (  # noqa: E402
     DESIGN_SUFFIX,
@@ -47,6 +49,7 @@ from tren.ir import (
     Port,
     Scope,
 )
+from tren.keys import COMMAND_EXCLUDED_ACTIONS, COMMANDS  # noqa: E402
 from tren.manifest import Manifest  # noqa: E402
 from tren.picker import PickerError  # noqa: E402
 from tren.recent import RecentStore  # noqa: E402
@@ -4003,6 +4006,120 @@ async def _wait_for(pilot, predicate, timeout: float = 5.0) -> None:
         if loop.time() >= deadline:
             raise AssertionError("condition did not become true in time")
         await pilot.pause(0.01)
+
+
+def _palette_rows(app: TrenApp) -> list[str]:
+    """The palette's visible rows as plain text (name, padding, key)."""
+    option_list = app.screen.query_one(OptionList)
+    return [
+        str(option_list.get_option_at_index(index).prompt)
+        for index in range(option_list.option_count)
+    ]
+
+
+class CommandMapTests(unittest.TestCase):
+    """Every palette row runs an app action that also has that key."""
+
+    def test_each_key_is_the_key_of_the_same_action(self) -> None:
+        keys_by_action: dict[str, set[str]] = {}
+        for binding in TrenApp.BINDINGS:
+            keys_by_action.setdefault(binding.action, set()).add(binding.key)
+        for doc in COMMANDS:
+            self.assertIn(
+                doc.key,
+                keys_by_action.get(doc.action, set()),
+                f"{doc.name}: {doc.key} does not reach {doc.action}",
+            )
+            self.assertTrue(
+                hasattr(TrenApp, f"action_{doc.action}"),
+                f"{doc.name}: no action_{doc.action}",
+            )
+
+    def test_every_other_binding_is_a_command(self) -> None:
+        actions = {binding.action for binding in TrenApp.BINDINGS}
+        self.assertEqual(
+            actions - COMMAND_EXCLUDED_ACTIONS,
+            {doc.action for doc in COMMANDS},
+            "a new binding needs a palette row or a COMMAND_EXCLUDED_ACTIONS entry",
+        )
+
+    def test_the_row_shows_the_name_then_the_key(self) -> None:
+        for doc in COMMANDS:
+            plain = command_prompt(doc).plain
+            self.assertTrue(plain.startswith(doc.name), plain)
+            self.assertEqual(plain.split()[-1], doc.key, plain)
+
+
+class CommandPaletteTests(unittest.IsolatedAsyncioTestCase):
+    """ctrl+p opens textual's palette with the TREN actions in it."""
+
+    async def test_ctrl_p_lists_a_tren_command_with_its_key(self) -> None:
+        app = TrenApp(load_design(), settings=Config())
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            self.assertTrue(CommandPalette.is_open(app))
+            await _wait_for(
+                pilot,
+                lambda: any("Zoom the active pane" in row for row in _palette_rows(app)),
+            )
+            zoom = [row for row in _palette_rows(app) if "Zoom the active pane" in row]
+            self.assertEqual(zoom[0].split()[-1], "z", zoom)
+
+    async def test_a_filtered_row_runs_the_action_and_closes(self) -> None:
+        app = TrenApp(load_design(), settings=Config())
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            await pilot.press(*"zoom")
+            await _wait_for(pilot, lambda: len(_palette_rows(app)) == 1)
+            self.assertIn("Zoom the active pane", _palette_rows(app)[0])
+            await pilot.press("down")
+            await pilot.pause()
+            await pilot.press("enter")
+            await _wait_for(pilot, lambda: app.zoomed)
+            self.assertFalse(CommandPalette.is_open(app), "enter closes the palette")
+
+    async def test_escape_closes_without_running_a_command(self) -> None:
+        app = TrenApp(load_design(), settings=Config())
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            self.assertTrue(CommandPalette.is_open(app))
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertFalse(CommandPalette.is_open(app))
+            self.assertFalse(app.zoomed)
+
+    async def test_ctrl_u_does_not_move_the_tree_under_the_palette(self) -> None:
+        app = TrenApp(_add_design(resolved=False), settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top.u_ram"))
+            await pilot.pause()
+            selected = app._selected_scope_path()
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            self.assertTrue(CommandPalette.is_open(app))
+            await pilot.press("ctrl+u")
+            await pilot.pause()
+            self.assertTrue(CommandPalette.is_open(app))
+            self.assertEqual(app._selected_scope_path(), selected)
+
+    async def test_ctrl_p_is_refused_while_the_finder_is_open(self) -> None:
+        app = TrenApp(_add_design(resolved=False), settings=Config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("slash")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, SearchScreen)
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            self.assertFalse(CommandPalette.is_open(app))
+            self.assertIsInstance(app.screen, SearchScreen)
 
 
 class DefaultElaboratorTests(unittest.TestCase):

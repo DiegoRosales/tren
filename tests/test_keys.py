@@ -18,6 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.keys import (  # noqa: E402
+    COMMAND_EXCLUDED_ACTIONS,
+    COMMANDS,
     KEYS_BEGIN,
     KEYS_END,
     SCREEN_KEYS,
@@ -64,6 +66,7 @@ class KeyMapContentsTests(unittest.TestCase):
             "t",
             "w",
             "ctrl+e",
+            "ctrl+p",
             "?",
             "q",
         ):
@@ -80,6 +83,30 @@ class KeyMapContentsTests(unittest.TestCase):
         self.assertTrue(any(doc.keys == "j k" for doc in TRACE_KEYS))
         self.assertTrue(any(doc.keys == "d L" for doc in TRACE_KEYS))
         self.assertTrue(any(doc.keys == "escape" for doc in TRACE_KEYS))
+
+
+class CommandMapContentsTests(unittest.TestCase):
+    """The palette offers commands, not navigation, and never repeats a row."""
+
+    def test_every_command_is_filled_in(self) -> None:
+        for doc in COMMANDS:
+            self.assertTrue(doc.name.strip(), doc)
+            self.assertTrue(doc.key.strip(), doc)
+            self.assertTrue(doc.action.strip(), doc)
+
+    def test_command_names_are_unique(self) -> None:
+        names = [doc.name for doc in COMMANDS]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_motions_and_pane_selects_stay_out(self) -> None:
+        actions = {doc.action for doc in COMMANDS}
+        self.assertFalse(actions & COMMAND_EXCLUDED_ACTIONS)
+
+    def test_ctrl_p_is_in_the_key_map(self) -> None:
+        self.assertTrue(any(doc.keys == "ctrl+p" for doc in SCREEN_KEYS))
+
+    def test_quit_is_a_command(self) -> None:
+        self.assertTrue(any(doc.action == "quit" for doc in COMMANDS))
 
 
 class ReadmeSyncTests(unittest.TestCase):

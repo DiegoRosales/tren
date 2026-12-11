@@ -20,7 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from textual.color import Color  # noqa: E402
-from textual.widgets import Input, Static  # noqa: E402
+from textual.command import CommandPalette  # noqa: E402
+from textual.widgets import Input, OptionList, Static  # noqa: E402
 
 from tren.config import Config  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
@@ -45,6 +46,15 @@ def _trace_path(app) -> list[tuple[str, str]]:
         node = node.parent
     path.reverse()
     return path
+
+
+def _palette_rows(app) -> list[str]:
+    """The command palette's visible rows as plain text (name, padding, key)."""
+    option_list = app.screen.query_one(OptionList)
+    return [
+        str(option_list.get_option_at_index(index).prompt)
+        for index in range(option_list.option_count)
+    ]
 
 
 def _numbered_rows(text: str, number: int, content: str) -> list[str]:
@@ -570,6 +580,54 @@ async def drive_fixture() -> None:
         await pilot.press("d")
         assert not app._trace_open, "d must not open a trace under the search"
         await pilot.press("escape")
+
+        # ---- ctrl+p command palette -----------------------------
+        await pilot.press("ctrl+p")
+        assert CommandPalette.is_open(app), "ctrl+p should open the command palette"
+        await pilot.pause(0.5)  # the provider gathers its rows in a worker
+        # ctrl+u is an app priority binding, but the palette's Input owns it
+        # here: the tree must not move under the palette.
+        before_index = app._index
+        await pilot.press("ctrl+u")
+        assert CommandPalette.is_open(app), "ctrl+u must not close the palette"
+        assert app._index == before_index, (
+            "ctrl+u must not move the tree under the palette"
+        )
+        await pilot.press(*"zoom")
+        for _ in range(50):
+            if len(_palette_rows(app)) == 1:
+                break
+            await pilot.pause(0.02)
+        rows = _palette_rows(app)
+        assert len(rows) == 1 and "Zoom the active pane" in rows[0], (
+            f"the filtered rows: {rows}"
+        )
+        assert rows[0].split()[-1] == "z", (
+            f"the row should show its key: {rows[0]!r}"
+        )
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(50):
+            if app.zoomed:
+                break
+            await pilot.pause(0.02)
+        assert app.zoomed, "enter should run the zoom command"
+        assert not CommandPalette.is_open(app), "the palette closes after a command"
+        await pilot.press("z")  # restore the three columns for the screenshot
+        await pilot.press("ctrl+p")
+        assert CommandPalette.is_open(app), "ctrl+p reopens the palette"
+        await pilot.press("escape")
+        assert not CommandPalette.is_open(app), "escape closes the palette"
+        # ctrl+p must not stack a palette over the finder
+        await pilot.press("slash")
+        await pilot.press("ctrl+p")
+        assert app._search is not None, "slash should open the finder"
+        assert not CommandPalette.is_open(app), (
+            "ctrl+p must not stack a palette over the finder"
+        )
+        await pilot.press("escape")
+        assert app._search is None
 
         out = Path(__file__).resolve().parent / "out"
         out.mkdir(exist_ok=True)

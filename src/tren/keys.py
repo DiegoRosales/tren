@@ -5,6 +5,13 @@ One list drives both the on-screen navigation cheatsheet (`?`) and the README
 text; each consumer formats them (markdown backticks for the README table,
 column padding for the TUI overlay).
 
+`COMMANDS` is the second list: the app actions the command palette (`ctrl+p`)
+offers. It names one action per row and the key that also reaches that action,
+so the palette hint and the binding cannot drift. Motions and pane selects
+stay out of it: `COMMAND_EXCLUDED_ACTIONS` names those bindings, and
+`tests/test_tui.py` asserts that every other `TrenApp` binding is a command.
+A new action must therefore land in `COMMANDS` or in that exclusion set.
+
 Regenerate the README block after a binding change:
     nix develop . -c python tools/guide.py     (or: make guide)
 
@@ -21,6 +28,62 @@ from dataclasses import dataclass
 class KeyDoc:
     keys: str  # one or more keys, space separated ("j k", "e E", "1 2 3")
     effect: str
+
+
+@dataclass(frozen=True)
+class CommandDoc:
+    name: str  # the palette row
+    key: str  # the key that reaches the same action (the Binding key form)
+    action: str  # the TrenApp action name without the "action_" prefix
+
+
+COMMANDS: tuple[CommandDoc, ...] = (
+    CommandDoc("Zoom the active pane", "z", "toggle_zoom"),
+    CommandDoc("Toggle the line numbers", "n", "toggle_line_numbers"),
+    CommandDoc("Go up one level", "ctrl+u", "go_up_level"),
+    CommandDoc("Search the design", "/", "open_search"),
+    CommandDoc("Add source files", "a", "add_sources"),
+    CommandDoc("Pick source files with fzf", "A", "add_sources_fzf"),
+    CommandDoc("Resolve the unresolved scope", "f", "resolve"),
+    CommandDoc("Resolve the unresolved scope with fzf", "F", "resolve_fzf"),
+    CommandDoc("Switch the top module", "t", "switch_top"),
+    CommandDoc("Write the design file", "w", "save_design"),
+    CommandDoc("Edit the design file", "ctrl+e", "edit_design_file"),
+    CommandDoc("Yank the selection", "y", "yank"),
+    CommandDoc("Cycle the yank format", "Y", "cycle_format"),
+    CommandDoc("Trace the drivers", "d", "trace_drivers"),
+    CommandDoc("Trace the loads", "L", "trace_loads"),
+    CommandDoc("Cut or restore the scope", "X", "toggle_cut"),
+    CommandDoc("Dump the trace path", ";", "dump_trace"),
+    CommandDoc("Open the editor at the declaration", "e", "open_editor"),
+    CommandDoc(
+        "Open the editor at the module definition",
+        "E",
+        "open_module_definition",
+    ),
+    CommandDoc("Show the cheatsheet", "?", "show_cheatsheet"),
+    CommandDoc("Quit tren", "q", "quit"),
+)
+
+# Bindings the palette does not offer: navigation, the trace split's own
+# keys, and the palette key itself.
+COMMAND_EXCLUDED_ACTIONS: frozenset[str] = frozenset(
+    {
+        "select_pane_tree",
+        "select_pane_source",
+        "select_pane_ports",
+        "next_item",
+        "prev_item",
+        "expand",
+        "collapse",
+        "prev_page",
+        "next_page",
+        "focus_source",
+        "close_trace",
+        "trace_back",
+        "command_palette",
+    }
+)
 
 
 SCREEN_KEYS: tuple[KeyDoc, ...] = (
@@ -49,6 +112,7 @@ SCREEN_KEYS: tuple[KeyDoc, ...] = (
     KeyDoc(";", "dump the current trace path as text"),
     KeyDoc("e", "open $EDITOR at the selection's declaration - a scope's instantiation in its parent, a port/net's own declaration"),
     KeyDoc("E", "open $EDITOR at the module definition (the module's declaration line); on a top module both e and E land there"),
+    KeyDoc("ctrl+p", "open the command palette: type to fuzzy find a command, the row shows its key, enter runs it"),
     KeyDoc("?", "open this navigation cheatsheet"),
     KeyDoc("q", "quit"),
 )

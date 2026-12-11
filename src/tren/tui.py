@@ -29,6 +29,8 @@ t switch the top module,
 w write the live design as a .tren.toml design file that tren open reopens,
 ctrl+e edit that design file, or a temporary one for the session, and offer
 to reload the design,
+ctrl+p command palette (fuzzy find a command, each row shows its key, enter
+runs it),
 ? navigation cheatsheet, e editor at the selection's declaration, E editor at
 the module definition, q quit. The arrow keys are aliases: down/up = j/k,
 right/left = l/h; in the trace split right descends and left goes
@@ -53,6 +55,7 @@ from rich.text import Text as RichText
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.command import CommandPalette
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widget import Widget
@@ -70,6 +73,7 @@ from . import log
 from .cache import IrCache
 from .clipboard import ClipboardError, resolve_provider, write_tmux
 from .colors import port_kind, resolve_row_colors, row_style, trace_kind
+from .commands import TrenCommands
 from .config import Config, ConfigError, load_config
 from .designfile import (
     DESIGN_SUFFIX,
@@ -1382,9 +1386,17 @@ class TrenApp(App[None]):
         Binding("e", "open_editor", "editor inst", priority=True),
         Binding("E", "open_module_definition", "editor def", priority=True),
         Binding("ctrl+e", "edit_design_file", "edit design file", priority=True),
+        # The command palette is textual's own; this binding replaces its
+        # hidden default on the same key. show=False keeps the crowded footer
+        # as it is, and `?` lists the key instead.
+        Binding("ctrl+p", "command_palette", "commands", priority=True, show=False),
         Binding("?", "show_cheatsheet", "cheatsheet", priority=True),
         Binding("q", "quit", "quit", priority=True),
     ]
+
+    # textual's system commands stay: they carry no key here, and the TREN
+    # actions are what the palette is for.
+    COMMANDS = App.COMMANDS | {TrenCommands}
 
     @property
     def design(self) -> Design:
@@ -4625,15 +4637,44 @@ class TrenApp(App[None]):
         else:
             log.note(f"manifest written: {project.manifest_path}")
 
+    def _modal_open(self) -> bool:
+        """A TREN modal owns the screen: the cheatsheet, a form or a question."""
+        return any(
+            screen is not None
+            for screen in (
+                self._cheat,
+                self._search,
+                self._add,
+                self._design_file,
+                self._resolve,
+                self._top_switch,
+                self._reload_screen,
+            )
+        )
+
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
-        """Yield ctrl+u and ctrl+e to an open modal's Input.
+        """Guard app actions against the screens that own the keyboard.
 
-        Both keys are priority bindings, so without this the app action wins
-        over the focused Input. ctrl+u would move the selection behind the
-        modal. ctrl+e would take the Input's end-of-line key.
+        ctrl+u and ctrl+e are priority bindings, so without the last guard
+        here the app action wins over a modal's focused Input: ctrl+u would
+        move the selection behind the modal, ctrl+e would take the Input's
+        end-of-line key.
+
+        The command palette filters printable keys only, so its ctrl+u,
+        ctrl+e and the pane keys would still reach the app while it is up.
+        Refuse every app action while the palette is open. The palette pops
+        itself before it runs the chosen command, so that command is not
+        refused.
+
+        ctrl+p is refused while a TREN modal is up, so a palette never
+        stacks over the finder, a form or the cheatsheet.
         """
+        if CommandPalette.is_open(self):
+            return False
+        if action == "command_palette" and self._modal_open():
+            return False
         if action in ("go_up_level", "edit_design_file") and (
             getattr(self, "_add", None) is not None
             or getattr(self, "_design_file", None) is not None

@@ -312,6 +312,24 @@ to commit messages.
   its list on every keystroke must render a bounded window (the search modal
   caps at `MAX_ROWS = 200`) and show the real count in a label; otherwise a
   broad query on a large design blocks the UI for seconds per key.
+- textual 8.2 ships its own command palette: `ENABLE_COMMAND_PALETTE = True`
+  and a hidden `ctrl+p` binding (`App.COMMAND_PALETTE_BINDING`). It lists only
+  textual's system commands until `App.COMMANDS` gains a provider. TREN adds
+  `TrenCommands` (`tren/commands.py`) and its own `ctrl+p` binding, which
+  replaces the hidden default on the same key. `matcher.highlight` returns a
+  `textual.content.Content`, not a rich `Text`, and `Hit.match_display`
+  accepts one; the palette calls `Content.from_markup` on the prompt.
+- textual 8.2 paints the palette over any TREN modal without a guard, and
+  its `Input` filters printable keys only: ctrl+u and ctrl+e still reach the
+  app binding chain (ctrl+u then clears the query, which is the Input's own
+  binding). `TrenApp.check_action` refuses every app action while
+  `CommandPalette.is_open(self)`, and refuses `command_palette` while a TREN
+  modal is up. The guard is safe for the palette's own choice because
+  `Screen.dismiss` pops the screen stack synchronously, and the choice runs
+  as a `call_later` callback after that.
+- textual 8.2 calls `check_action` for every active binding whenever the
+  footer recomposes (`_check_action_state`), not only before an action runs.
+  Do not add side effects to `check_action`; it must answer from state only.
 - yosys 0.70 JSON: `write_json` needs `proc`; `opt` is destructive; generate
   instances appear as `g[i].u_alu_g`-style cell names; body-less modules
   serialize `ports` + `blackbox=1`.
