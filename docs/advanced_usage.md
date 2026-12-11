@@ -184,6 +184,12 @@ paths, the same as `a`. `F` picks the files with the fzf picker. `a` also
 accepts a typed path and offers the picker on ctrl+f. `A` opens the picker
 directly. Both `f` and `F` add the batch and re-elaborate once.
 
+Inside a git repository, press ctrl+g in any fzf picker to toggle git mode,
+which lists only the files that git tracks. Press it again to return to every
+file under the root. `picker.git_mode = true` starts the picker in git mode.
+A tracked file that is missing from the work tree is not listed. The mode
+never lists directories.
+
 The example starts unresolved. Open the top file only:
 
 ```sh

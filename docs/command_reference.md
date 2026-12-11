@@ -49,9 +49,10 @@ border, and `j`/`k` and the arrow keys move inside it only.
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
 the current directory. The picker opens before the file walk ends, so matches
-appear while the tree is still being searched. The prompt fills with the
-selected path and stays open for an edit or a second `enter`. The top-module
-prompt has no picker.
+appear while the tree is still being searched. Inside a git repository,
+`ctrl+g` toggles git mode, which lists only the files that git tracks. The
+prompt fills with the selected path and stays open for an edit or a second
+`enter`. The top-module prompt has no picker.
 
 | Key | Effect |
 |---|---|
@@ -96,7 +97,8 @@ Use these options as the first argument. They do not open the TUI.
 It prints a warning when either tool is missing, and when `slang` is not the
 SystemVerilog compiler (for example the Shader Slang program that kitty puts
 on `PATH`). Elaboration prints the same warning before it runs a backend.
-The line also reports fzf, which is optional; a missing fzf is not a warning.
+The line also reports fzf and git, which are optional. A missing fzf or git
+is not a warning.
 
 `--version-debug` does not read the configuration files. Use `--debug-config`
 for the values. See [Configuration](configuration.md) for the configuration
@@ -157,7 +159,8 @@ option; the importer uses that value when `--top` is absent.
 
 The explorer adds source files to a live design. `a` and `f` take typed paths.
 `A` and `F` use fzf when it is present, and fall back to the typed input when
-it is absent. The `ctrl+f` picker inside `a` and `f` needs fzf. See
+it is absent. The `ctrl+f` picker inside `a` and `f` needs fzf. In the picker,
+`ctrl+g` toggles git mode inside a git repository. See
 [advanced usage](advanced_usage.md#resolve-a-black-box-live).
 
 The explorer changes the top module in the session. Press `t` to pick from

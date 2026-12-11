@@ -28,7 +28,7 @@ from textual.widgets import Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .config import Config
-from .designfile import is_project_config_name
+from .designfile import DESIGN_SUFFIX
 from .picker import PickerError, fzf_path, pick_paths
 from .recent import RecentEntry, RecentStore
 
@@ -665,7 +665,8 @@ class WelcomeApp(App[LaunchRequest | None]):
                 self.cwd,
                 suffixes=suffixes,
                 fzf=executable,
-                exclude=is_project_config_name,
+                exclude_basenames=(DESIGN_SUFFIX,),
+                git_mode=self.settings.picker_git_mode,
             )
 
         try:

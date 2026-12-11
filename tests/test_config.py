@@ -63,6 +63,7 @@ class DefaultTests(unittest.TestCase):
         self.assertEqual(Config().cache_dir, ".cache/tren")
         self.assertEqual(Config().theme, "textual-dark")
         self.assertTrue(Config().line_numbers)
+        self.assertFalse(Config().picker_git_mode)
         self.assertTrue(Config().picker_module_query)
         self.assertTrue(Config().hierarchy_enabled)
         for field in (
@@ -302,7 +303,7 @@ class ExportTests(unittest.TestCase):
                 {
                     "cache": {"dir": "/tmp/cache"},
                     "editor": {"command": "nvim"},
-                    "picker": {"module_query": True},
+                    "picker": {"git_mode": False, "module_query": True},
                     "tui": {
                         "theme": "nord",
                         "line_numbers": False,

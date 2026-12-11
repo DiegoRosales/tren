@@ -131,6 +131,21 @@ class VersionTests(unittest.TestCase):
             lines, ["fzf: not found (optional, the A picker falls back to a)"]
         )
 
+    def test_git_line_reports_the_optional_tool(self) -> None:
+        result = mock.Mock(stdout="git version 2.56.0\n", stderr="")
+        with mock.patch(
+            "tren.__main__.shutil.which", return_value="/bin/git"
+        ), mock.patch("tren.__main__.subprocess.run", return_value=result):
+            self.assertEqual(cli._git_line(), ["git: 2.56.0 (/bin/git)"])
+
+    def test_git_line_is_not_a_warning_when_missing(self) -> None:
+        with mock.patch("tren.__main__.shutil.which", return_value=None):
+            lines = cli._git_line()
+        self.assertEqual(
+            lines,
+            ["git: not found (optional, the picker git mode is unavailable)"],
+        )
+
     def test_version_debug_reports_environment(self) -> None:
         out = io.StringIO()
         with mock.patch("tren.__main__._source_root", return_value=None):
@@ -146,6 +161,9 @@ class VersionTests(unittest.TestCase):
                 ), mock.patch(
                     "tren.__main__._fzf_line",
                     return_value=["fzf: 0.74.5 (/bin/fzf)"],
+                ), mock.patch(
+                    "tren.__main__._git_line",
+                    return_value=["git: 2.56.0 (/bin/git)"],
                 ):
                     with redirect_stdout(out):
                         code = cli.main(["--version-debug"])
@@ -166,6 +184,7 @@ class VersionTests(unittest.TestCase):
         self.assertIn("yosys: Yosys test (/bin/yosys)", text)
         self.assertIn("slang: slang version test (/bin/slang)", text)
         self.assertIn("fzf: 0.74.5 (/bin/fzf)", text)
+        self.assertIn("git: 2.56.0 (/bin/git)", text)
         self.assertIn("config:", text)
         self.assertIn("  system: ", text)
         self.assertIn("  user: ", text)
@@ -188,6 +207,11 @@ class VersionTests(unittest.TestCase):
         self.assertIn("warning: slang not found on PATH", text)
         self.assertIn("yosys: not found", text)
         self.assertIn("slang: not found", text)
+        self.assertIn(
+            "git: not found (optional, the picker git mode is unavailable)",
+            text,
+        )
+        self.assertNotIn("warning: git", text)
 
     def test_version_debug_warns_about_shader_slang(self) -> None:
         out = io.StringIO()

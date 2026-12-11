@@ -4496,7 +4496,12 @@ class TrenApp(App[None]):
         if project is not None:
             cache = project.cache
             skip = (cache if cache.is_absolute() else Path.cwd() / cache,)
-        return pick_sources(root, skip=skip, query=query)
+        return pick_sources(
+            root,
+            skip=skip,
+            query=query,
+            git_mode=self._settings.picker_git_mode,
+        )
 
     def _pick_sources(
         self, root: Path, query: str | None = None

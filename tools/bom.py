@@ -73,6 +73,10 @@ def _vers_fzf(line: str) -> str:
     return line.split()[0]  # "0.74.5 (refs/tags/v0.74.5)"
 
 
+def _vers_git(line: str) -> str:
+    return line.split()[2]  # "git version 2.56.0"
+
+
 def _vers_tmux(line: str) -> str:
     return line.split()[-1]  # "tmux 3.7c"
 
@@ -90,7 +94,8 @@ TOOLS: tuple[tuple[str, list[str], str, object], ...] = (
     ("make", ["--version"], "runs the Makefile targets inside the dev shell", _vers_make),
     ("jq", ["--version"], "dev-shell JSON inspection", _vers_jq),
     ("rg", ["--version"], "dev-shell search", _vers_rg),
-    ("fzf", ["--version"], "optional: source-file picker for A and f, and ctrl+f in a", _vers_fzf),
+    ("fzf", ["--version"], "optional: source-file picker for A and F, and ctrl+f in a and f", _vers_fzf),
+    ("git", ["--version"], "optional: the picker git mode lists tracked files only", _vers_git),
     ("tmux", ["-V"], "real-terminal OSC 52 and pane-cue verification", _vers_tmux),
     ("python3", ["--version"], "the Python interpreter TREN runs on", _vers_python),
 )

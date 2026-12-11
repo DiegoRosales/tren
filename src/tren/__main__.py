@@ -173,6 +173,15 @@ def _fzf_line() -> list[str]:
     return _tool_lines("fzf", "--version")
 
 
+def _git_line() -> list[str]:
+    """The git line. git is optional, so a missing git is not a warning."""
+    if shutil.which("git") is None:
+        return [
+            "git: not found (optional, the picker git mode is unavailable)"
+        ]
+    return _tool_lines("git", "--version")
+
+
 def _version_line(sha: str | None) -> str:
     details = [f"Python {platform.python_version()}"]
     if sha:
@@ -207,6 +216,7 @@ def _version_debug() -> str:
     lines.extend(_tool_lines("yosys", "-V"))
     lines.extend(_slang_lines())
     lines.extend(_fzf_line())
+    lines.extend(_git_line())
 
     from .config import discover_files
 

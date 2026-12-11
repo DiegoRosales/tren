@@ -30,6 +30,7 @@ the command and names the file and the key.
 |---|---|---|
 | `cache.dir` | `.cache/tren` | IR cache directory. A relative path resolves from the current directory. |
 | `editor.command` | empty | Editor command for `e`, `E` and `ctrl+e`. `TREN_EDITOR` wins; otherwise this value, then `EDITOR`, then `VISUAL`. System and user layers only; a project file may set it empty. |
+| `picker.git_mode` | `false` | Start the fzf pickers in git mode, which lists only the files that git tracks. Press `ctrl+g` inside the picker to toggle the mode. |
 | `picker.module_query` | `true` | Start the `F` picker and `ctrl+f` in the `f` box with the selected module name in the fzf query. |
 | `tui.theme` | `textual-dark` | Textual theme name for the TUI chrome. |
 | `tui.line_numbers` | `true` | Show the line-number gutter at startup. `n` still toggles it. |

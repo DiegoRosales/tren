@@ -121,6 +121,7 @@
           jq
           ripgrep
           fzf # optional fzf picker: select source files in one batch
+          git # optional picker git mode: list tracked files only
           tmux # real-terminal OSC 52 round-trip (tools/osc52_roundtrip.sh)
         ];
 

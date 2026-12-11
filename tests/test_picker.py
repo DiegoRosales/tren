@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,10 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from tren.designfile import is_project_config_name  # noqa: E402
+from tren.designfile import DESIGN_SUFFIX  # noqa: E402
 from tren.picker import (  # noqa: E402
+    PACKAGE_ROOT,
+    CandidateSpec,
     PickerError,
+    _write_toggle,
     fzf_command,
+    git_work_tree,
+    iter_git_candidates,
     path_candidates,
     path_fzf_command,
     pick_paths,
@@ -452,7 +459,7 @@ class PickPathsTests(unittest.TestCase):
                 path_candidates(
                     root,
                     suffixes=(".tren.toml",),
-                    exclude=is_project_config_name,
+                    exclude_basenames=(DESIGN_SUFFIX,),
                 ),
                 [(root / "design.tren.toml").resolve()],
             )
@@ -471,7 +478,7 @@ class PickPathsTests(unittest.TestCase):
             selected = pick_paths(
                 root,
                 suffixes=(".tren.toml",),
-                exclude=is_project_config_name,
+                exclude_basenames=(DESIGN_SUFFIX,),
                 fzf=script,
             )
             self.assertEqual(
@@ -479,6 +486,254 @@ class PickPathsTests(unittest.TestCase):
             )
             self.assertEqual(
                 captured.read_text().split("\0")[:-1], ["design.tren.toml"]
+            )
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class GitModeTests(unittest.TestCase):
+    def _init(self, root: Path) -> None:
+        subprocess.run(
+            ["git", "-C", str(root), "init", "-q"],
+            check=True,
+            capture_output=True,
+        )
+
+    def _add(self, root: Path, *names: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(root), "add", "-f", "--", *names],
+            check=True,
+            capture_output=True,
+        )
+
+    def _write(self, root: Path, name: str) -> Path:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        return path
+
+    def _script(self, root: Path, body: str) -> Path:
+        script = root / "fake-fzf"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+        return script
+
+    def _env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, (str(ROOT / "src"), env.get("PYTHONPATH")))
+        )
+        return env
+
+    def _clean_env(self) -> dict[str, str]:
+        """The test process without PYTHONPATH, like a packaged tren."""
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        return env
+
+    def test_a_plain_directory_is_not_a_work_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertFalse(git_work_tree(td))
+
+    def test_a_git_repository_is_a_work_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self.assertTrue(git_work_tree(root))
+
+    def test_git_candidates_list_tracked_source_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            tracked = self._write(root, "tracked.sv")
+            self._write(root, "untracked.sv")
+            self._write(root, "notes.txt")
+            self._add(root, "tracked.sv", "notes.txt")
+
+            self.assertEqual(
+                list(iter_git_candidates(root, suffixes=(".sv",))),
+                [tracked.resolve()],
+            )
+
+    def test_git_candidates_keep_a_compound_suffix_whole(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            design = self._write(root, "design.tren.toml")
+            self._write(root, "other.toml")
+            self._add(root, "design.tren.toml", "other.toml")
+
+            self.assertEqual(
+                list(
+                    iter_git_candidates(
+                        root, suffixes=(".tren.toml",)
+                    )
+                ),
+                [design.resolve()],
+            )
+
+    def test_git_candidates_skip_the_session_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            cache = root / "ir_cache"
+            cache.mkdir()
+            self._write(root, "ir_cache/top.stubs.sv")
+            self._write(root, "top.sv")
+            self._add(root, "ir_cache/top.stubs.sv", "top.sv")
+
+            self.assertEqual(
+                list(
+                    iter_git_candidates(
+                        root,
+                        suffixes=(".sv",),
+                        skip=(cache,),
+                    )
+                ),
+                [(root / "top.sv").resolve()],
+            )
+
+    def test_the_picker_sends_the_tracked_files_in_git_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self._write(root, "tracked.sv")
+            self._write(root, "untracked.sv")
+            self._add(root, "tracked.sv")
+            captured = root / "input"
+            script = self._script(
+                root,
+                f"cat > {shlex.quote(str(captured))}\n"
+                "exit 130\n",
+            )
+
+            self.assertIsNone(
+                pick_sources(root, fzf=script, git_mode=True)
+            )
+            self.assertEqual(
+                captured.read_text().split("\0")[:-1], ["tracked.sv"]
+            )
+
+    def test_the_picker_offers_the_toggle_in_a_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self._write(root, "a.sv")
+            self._add(root, "a.sv")
+            captured = root / "argv"
+            script = self._script(
+                root,
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(captured))}\n"
+                "exit 130\n",
+            )
+
+            pick_sources(root, fzf=script)
+            argv = captured.read_text()
+            self.assertIn("--bind=ctrl-g:reload(", argv)
+            self.assertNotIn("transform-header", argv)
+            self.assertIn(
+                "tab: add, enter: apply  |  ctrl+g: tracked / all files",
+                argv,
+            )
+
+    def test_the_header_is_the_same_in_both_start_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self._write(root, "a.sv")
+            self._add(root, "a.sv")
+            captured = root / "argv"
+            script = self._script(
+                root,
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(captured))}\n"
+                "exit 130\n",
+            )
+
+            pick_sources(root, fzf=script, git_mode=True)
+            self.assertIn(
+                "tab: add, enter: apply  |  ctrl+g: tracked / all files",
+                captured.read_text(),
+            )
+
+    def test_the_picker_has_no_toggle_outside_a_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write(root, "a.sv")
+            captured = root / "argv"
+            script = self._script(
+                root,
+                f"printf '%s\\n' \"$@\" > {shlex.quote(str(captured))}\n"
+                "exit 130\n",
+            )
+
+            pick_sources(root, fzf=script, git_mode=True)
+            argv = captured.read_text()
+            self.assertNotIn("--bind=", argv)
+            self.assertIn("tab: add, enter: apply\n", argv)
+
+    def test_the_toggle_switches_between_tracked_and_all_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self._write(root, "tracked.sv")
+            self._write(root, "untracked.sv")
+            self._add(root, "tracked.sv")
+            control = root / "control"
+            control.mkdir()
+            spec = CandidateSpec(root.resolve(), (".sv",))
+            bind = _write_toggle(control, spec, initial_git=False)
+            self.assertEqual(
+                bind,
+                f"ctrl-g:reload({shlex.quote(str(control / 'toggle.sh'))})",
+            )
+
+            self.assertIn(
+                str(PACKAGE_ROOT), (control / "toggle.sh").read_text()
+            )
+            self.assertFalse((control / "header.sh").exists())
+
+            def run() -> subprocess.CompletedProcess[bytes]:
+                return subprocess.run(
+                    [str(control / "toggle.sh")],
+                    capture_output=True,
+                    env=self._clean_env(),
+                    check=True,
+                )
+
+            self.assertEqual(run().stdout, b"tracked.sv\0")
+            self.assertEqual(
+                sorted(run().stdout.split(b"\0")[:-1]),
+                [b"tracked.sv", b"untracked.sv"],
+            )
+
+    def test_the_lister_lists_both_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._init(root)
+            self._write(root, "tracked.sv")
+            self._write(root, "untracked.sv")
+            self._add(root, "tracked.sv")
+
+            def run(*arguments: str) -> list[bytes]:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "tren.picker",
+                        "--root",
+                        str(root),
+                        *arguments,
+                    ],
+                    capture_output=True,
+                    env=self._env(),
+                    check=True,
+                ).stdout.split(b"\0")[:-1]
+
+            self.assertEqual(
+                sorted(run("--suffix", ".sv")),
+                [b"tracked.sv", b"untracked.sv"],
+            )
+            self.assertEqual(
+                run("--git", "--suffix", ".sv"), [b"tracked.sv"]
             )
 
 

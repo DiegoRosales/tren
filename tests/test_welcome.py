@@ -740,6 +740,22 @@ class PickerPromptTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause()
 
+    def test_the_picker_uses_the_git_mode_setting(self) -> None:
+        app = WelcomeApp(
+            settings=Config(picker_git_mode=True),
+            store=self.store,
+            root=self.root,
+            cwd=self.root,
+        )
+        chosen = self.root / "project.xpr"
+        with mock.patch(
+            "tren.welcome.fzf_path", return_value=Path("/bin/fzf")
+        ), mock.patch(
+            "tren.welcome.pick_paths", return_value=[chosen]
+        ) as pick:
+            self.assertEqual(app.pick_path((".xpr",)), chosen)
+        self.assertTrue(pick.call_args.kwargs["git_mode"])
+
     async def test_ctrl_f_without_fzf_notifies(self) -> None:
         app = self._app()
         with mock.patch("tren.welcome.fzf_path", return_value=None):

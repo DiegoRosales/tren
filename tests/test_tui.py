@@ -3783,6 +3783,18 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNot(app.design, old)
 
 
+class DefaultPickerTests(unittest.TestCase):
+    def test_the_default_picker_uses_the_git_mode_setting(self) -> None:
+        app = TrenApp(
+            Design(top="top"), settings=Config(picker_git_mode=True)
+        )
+        with mock.patch(
+            "tren.tui.pick_sources", return_value=[]
+        ) as pick:
+            self.assertEqual(app._default_picker(Path("/rtl")), [])
+        self.assertTrue(pick.call_args.kwargs["git_mode"])
+
+
 class PickSourcesTests(unittest.IsolatedAsyncioTestCase):
     """A: pick one batch with fzf (injected), then one worker rebuild."""
 

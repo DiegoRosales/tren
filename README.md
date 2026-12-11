@@ -35,6 +35,7 @@ TREN needs Python 3.11 or newer, plus these tools on `PATH`:
 | `yosys` | 0.70 | <https://github.com/YosysHQ/yosys> |
 | `slang` | 12.0 | <https://github.com/MikePopoloski/slang> |
 | `fzf` | 0.74.5 | <https://github.com/junegunn/fzf> (optional, for the source pickers) |
+| `git` | 2.56.0 | <https://git-scm.com> (optional, for git mode in the pickers) |
 
 Install the tools with your system package manager or build them from their
 source repositories. The Nix flake provides a development shell with the
@@ -44,7 +45,9 @@ required versions.
 instead. Without `fzf`, `A` and `F` open the typed input and say why. Inside
 the `a` or `f` input, `ctrl+f` opens the same picker and adds the selected
 files to the pending batch. The picker opens before the file walk ends, so
-matches appear while the tree is still being searched.
+matches appear while the tree is still being searched. Inside a git
+repository, press `ctrl+g` in the picker to list only the files that git
+tracks. Set `picker.git_mode = true` to start the picker in that mode.
 
 For a local checkout, run the example from the repository root:
 

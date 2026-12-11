@@ -87,6 +87,13 @@ OPTIONS: tuple[Option, ...] = (
         "it empty.",
     ),
     Option(
+        "picker.git_mode",
+        "picker_git_mode",
+        False,
+        "Start the fzf pickers in git mode, which lists only files tracked "
+        "by git. ctrl+g toggles the mode inside the picker.",
+    ),
+    Option(
         "picker.module_query",
         "picker_module_query",
         True,
@@ -179,6 +186,7 @@ class Config:
 
     cache_dir: str = ".cache/tren"
     editor_command: str = ""
+    picker_git_mode: bool = False
     picker_module_query: bool = True
     theme: str = "textual-dark"
     line_numbers: bool = True
