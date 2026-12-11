@@ -128,11 +128,11 @@ cache entry. The list lives in `$XDG_STATE_HOME/tren/recent.json`, or in
 
 The three actions are:
 
-- **Open a Vivado project** asks for a `.xpr` file or a project directory.
-- **Open a single RTL file** asks for the file, then for the top module. An
-  empty top answer means `top`.
 - **Open a TREN design file or JSON manifest** asks for the path. A
   `.tren.toml` design file reopens with its saved sources and settings.
+- **Open a single RTL file** asks for the file, then for the top module. An
+  empty top answer means `top`.
+- **Open a Vivado project** asks for a `.xpr` file or a project directory.
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
 the current directory: project files, RTL files, or design files and

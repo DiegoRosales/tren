@@ -2,8 +2,8 @@
 
 ``tren`` and ``tren open`` with no target start this screen when both stdin
 and stdout are terminals. It shows two menus. The first menu holds the three
-ways to start a session: a Vivado project, one RTL file, and a TREN design
-file or JSON manifest. The second menu holds the recent projects, newest
+ways to start a session: a TREN design file or JSON manifest, one RTL file,
+and a Vivado project. The second menu holds the recent projects, newest
 first.
 
 The app returns a :class:`LaunchRequest` for the caller to load, or ``None``

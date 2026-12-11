@@ -31,10 +31,10 @@ arrow keys move inside the active menu, and `enter` opens its highlighted row.
 
 The top menu starts a session:
 
-- Open a Vivado project: give a `.xpr` file or a project directory.
+- Open a TREN design file or JSON manifest: give the path.
 - Open a single RTL file: give the file, then the top module. Press `enter`
   with no top name to use `top`.
-- Open a TREN design file or JSON manifest: give the path.
+- Open a Vivado project: give a `.xpr` file or a project directory.
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
 the current directory. The picker opens before the file walk ends, so matches

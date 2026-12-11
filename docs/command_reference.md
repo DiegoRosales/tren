@@ -43,9 +43,9 @@ border, and `j`/`k` and the arrow keys move inside it only.
 
 | Action | Input |
 |---|---|
-| Open a Vivado project | A `.xpr` file or a project directory. |
-| Open a single RTL file | The source file, then the top module. An empty top answer means `top`. |
 | Open a TREN design file or JSON manifest | A `.tren.toml` design file or a JSON manifest. |
+| Open a single RTL file | The source file, then the top module. An empty top answer means `top`. |
+| Open a Vivado project | A `.xpr` file or a project directory. |
 
 In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
 the current directory. The picker opens before the file walk ends, so matches

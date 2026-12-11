@@ -136,6 +136,15 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(request.params, (("W", "8"),))
 
 
+class ActionOrderTests(unittest.TestCase):
+    """The numbered menu order; the docs list the actions in this order."""
+
+    def test_the_actions_are_design_rtl_then_vivado(self) -> None:
+        self.assertEqual(
+            [action.id for action in ACTIONS], ["design", "rtl", "vivado"]
+        )
+
+
 class WelcomeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.td = tempfile.TemporaryDirectory(prefix="tren-welcome-")
@@ -270,6 +279,8 @@ class WelcomeTests(unittest.IsolatedAsyncioTestCase):
         app = self._app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
+            await pilot.press("j")
+            await pilot.press("j")
             await pilot.press("enter")
             await pilot.pause()
             self.assertIsInstance(app.screen, PromptScreen)
@@ -347,8 +358,6 @@ class WelcomeTests(unittest.IsolatedAsyncioTestCase):
         app = self._app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            await pilot.press("j")
-            await pilot.press("j")
             await pilot.press("enter")
             await pilot.pause()
             self._input(app).value = str(design)
@@ -562,6 +571,8 @@ class PickerPromptTests(unittest.IsolatedAsyncioTestCase):
         return pick
 
     async def _open_vivado(self, pilot) -> PromptScreen:
+        await pilot.press("j")
+        await pilot.press("j")
         await pilot.press("enter")
         await pilot.pause()
         screen = pilot.app.screen
@@ -577,8 +588,6 @@ class PickerPromptTests(unittest.IsolatedAsyncioTestCase):
         return screen
 
     async def _open_design(self, pilot) -> PromptScreen:
-        await pilot.press("j")
-        await pilot.press("j")
         await pilot.press("enter")
         await pilot.pause()
         screen = pilot.app.screen
