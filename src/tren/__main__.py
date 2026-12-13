@@ -30,7 +30,8 @@ Options:
     --version   print the package version, source SHA and Python version
     --version-debug
                 print the version plus interpreter, platform, package,
-                dependency, external tool and configuration paths
+                required and optional dependency status, and configuration
+                paths
     --log PATH  run log for open, elaborate and stub (default: tren.log);
                 also accepted after the command
     --nolog     write no run log; also accepted after the command
@@ -111,11 +112,19 @@ def _source_dirty(root: Path) -> bool | None:
     return None if output is None else bool(output.strip())
 
 
-def _installed_version(name: str) -> str:
+def _installed_version(name: str) -> str | None:
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
-        return "not installed"
+        return None
+
+
+def _package_line(name: str) -> str:
+    """The package line, with [OK] when installed and [MISSING] when not."""
+    version = _installed_version(name)
+    if version is None:
+        return f"{name}: not installed [MISSING]"
+    return f"{name}: {version} [OK]"
 
 
 def _tool_lines(name: str, version_flag: str) -> list[str]:
@@ -124,7 +133,7 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
     if path is None:
         return [
             f"warning: {name} not found on PATH",
-            f"{name}: not found",
+            f"{name}: not found [MISSING]",
         ]
     try:
         result = subprocess.run(
@@ -136,7 +145,7 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
     except OSError as exc:
         return [
             f"warning: {name} could not run: {exc}",
-            f"{name}: unknown ({path})",
+            f"{name}: unknown ({path}) [MISSING]",
         ]
     output = (result.stdout or "").strip() or (result.stderr or "").strip()
     version = output.splitlines()[0].strip() if output else ""
@@ -149,9 +158,9 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
     if not version:
         return [
             f"warning: {name} at {path} did not report a version",
-            f"{name}: unknown ({path})",
+            f"{name}: unknown ({path}) [MISSING]",
         ]
-    return [f"{name}: {version} ({path})"]
+    return [f"{name}: {version} ({path}) [OK]"]
 
 
 def _slang_lines() -> list[str]:
@@ -161,7 +170,7 @@ def _slang_lines() -> list[str]:
     if warning is not None:
         return [
             f"warning: {warning}",
-            f"slang: not SystemVerilog slang ({path})",
+            f"slang: not SystemVerilog slang ({path}) [MISSING]",
         ]
     return _tool_lines("slang", "--version")
 
@@ -169,7 +178,10 @@ def _slang_lines() -> list[str]:
 def _fzf_line() -> list[str]:
     """The fzf line. fzf is optional, so a missing fzf is not a warning."""
     if shutil.which("fzf") is None:
-        return ["fzf: not found (optional, the A picker falls back to a)"]
+        return [
+            "fzf: not found (optional, the A picker falls back to a) "
+            "[MISSING]"
+        ]
     return _tool_lines("fzf", "--version")
 
 
@@ -177,7 +189,8 @@ def _git_line() -> list[str]:
     """The git line. git is optional, so a missing git is not a warning."""
     if shutil.which("git") is None:
         return [
-            "git: not found (optional, the picker git mode is unavailable)"
+            "git: not found (optional, the picker git mode is unavailable) "
+            "[MISSING]"
         ]
     return _tool_lines("git", "--version")
 
@@ -211,12 +224,14 @@ def _version_debug() -> str:
     except OSError:
         cwd = "unknown"
     lines.append(f"cwd: {cwd}")
-    lines.append(f"textual: {_installed_version('textual')}")
-    lines.append(f"rich: {_installed_version('rich')}")
-    lines.extend(_tool_lines("yosys", "-V"))
-    lines.extend(_slang_lines())
-    lines.extend(_fzf_line())
-    lines.extend(_git_line())
+    lines.append("required dependencies:")
+    lines.append(f"  {_package_line('textual')}")
+    lines.append(f"  {_package_line('rich')}")
+    lines.extend(f"  {line}" for line in _tool_lines("yosys", "-V"))
+    lines.extend(f"  {line}" for line in _slang_lines())
+    lines.append("optional dependencies:")
+    lines.extend(f"  {line}" for line in _fzf_line())
+    lines.extend(f"  {line}" for line in _git_line())
 
     from .config import discover_files
 
@@ -247,7 +262,8 @@ options:
   --version     show the TREN version, source SHA and Python version
   --version-debug
                 show the version plus interpreter, platform, package,
-                dependency, external tool and configuration paths
+                required and optional dependency status, and configuration
+                paths
   --log PATH    run log for open, elaborate and stub (default: tren.log);
                 also accepted after the command
   --nolog       write no run log; also accepted after the command

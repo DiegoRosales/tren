@@ -87,7 +87,7 @@ class VersionTests(unittest.TestCase):
             "tren.__main__.shutil.which", return_value="/bin/yosys"
         ), mock.patch("tren.__main__.subprocess.run", return_value=result) as run:
             lines = cli._tool_lines("yosys", "-V")
-        self.assertEqual(lines, ["yosys: 0.70+post (/bin/yosys)"])
+        self.assertEqual(lines, ["yosys: 0.70+post (/bin/yosys) [OK]"])
         run.assert_called_once_with(
             ["/bin/yosys", "-V"],
             capture_output=True,
@@ -101,7 +101,7 @@ class VersionTests(unittest.TestCase):
         ), mock.patch("tren.__main__.subprocess.run", return_value=slang):
             self.assertEqual(
                 cli._tool_lines("slang", "--version"),
-                ["slang: 12.0.0+0 (/bin/slang)"],
+                ["slang: 12.0.0+0 (/bin/slang) [OK]"],
             )
 
     def test_tool_lines_warn_when_the_tool_is_missing(self) -> None:
@@ -111,7 +111,7 @@ class VersionTests(unittest.TestCase):
             lines,
             [
                 "warning: slang not found on PATH",
-                "slang: not found",
+                "slang: not found [MISSING]",
             ],
         )
 
@@ -121,14 +121,15 @@ class VersionTests(unittest.TestCase):
             "tren.__main__.shutil.which", return_value="/bin/fzf"
         ), mock.patch("tren.__main__.subprocess.run", return_value=result):
             self.assertEqual(
-                cli._fzf_line(), ["fzf: 0.74.5 (/bin/fzf)"]
+                cli._fzf_line(), ["fzf: 0.74.5 (/bin/fzf) [OK]"]
             )
 
     def test_fzf_line_is_not_a_warning_when_missing(self) -> None:
         with mock.patch("tren.__main__.shutil.which", return_value=None):
             lines = cli._fzf_line()
         self.assertEqual(
-            lines, ["fzf: not found (optional, the A picker falls back to a)"]
+            lines, ["fzf: not found (optional, the A picker falls back to a) "
+                    "[MISSING]"]
         )
 
     def test_git_line_reports_the_optional_tool(self) -> None:
@@ -136,14 +137,15 @@ class VersionTests(unittest.TestCase):
         with mock.patch(
             "tren.__main__.shutil.which", return_value="/bin/git"
         ), mock.patch("tren.__main__.subprocess.run", return_value=result):
-            self.assertEqual(cli._git_line(), ["git: 2.56.0 (/bin/git)"])
+            self.assertEqual(cli._git_line(), ["git: 2.56.0 (/bin/git) [OK]"])
 
     def test_git_line_is_not_a_warning_when_missing(self) -> None:
         with mock.patch("tren.__main__.shutil.which", return_value=None):
             lines = cli._git_line()
         self.assertEqual(
             lines,
-            ["git: not found (optional, the picker git mode is unavailable)"],
+            ["git: not found (optional, the picker git mode is unavailable) "
+             "[MISSING]"],
         )
 
     def test_version_debug_reports_environment(self) -> None:
@@ -154,16 +156,18 @@ class VersionTests(unittest.TestCase):
             ):
                 with mock.patch(
                     "tren.__main__._tool_lines",
-                    return_value=["yosys: Yosys test (/bin/yosys)"],
+                    return_value=["yosys: Yosys test (/bin/yosys) [OK]"],
                 ), mock.patch(
                     "tren.__main__._slang_lines",
-                    return_value=["slang: slang version test (/bin/slang)"],
+                    return_value=[
+                        "slang: slang version test (/bin/slang) [OK]"
+                    ],
                 ), mock.patch(
                     "tren.__main__._fzf_line",
-                    return_value=["fzf: 0.74.5 (/bin/fzf)"],
+                    return_value=["fzf: 0.74.5 (/bin/fzf) [OK]"],
                 ), mock.patch(
                     "tren.__main__._git_line",
-                    return_value=["git: 2.56.0 (/bin/git)"],
+                    return_value=["git: 2.56.0 (/bin/git) [OK]"],
                 ):
                     with redirect_stdout(out):
                         code = cli.main(["--version-debug"])
@@ -179,16 +183,43 @@ class VersionTests(unittest.TestCase):
         self.assertIn(f"package: {Path(tren.__file__).resolve().parent}", text)
         self.assertIn("source: installed", text)
         self.assertIn(f"cwd: {Path.cwd()}", text)
-        self.assertIn("textual: test-1.0", text)
-        self.assertIn("rich: test-1.0", text)
-        self.assertIn("yosys: Yosys test (/bin/yosys)", text)
-        self.assertIn("slang: slang version test (/bin/slang)", text)
-        self.assertIn("fzf: 0.74.5 (/bin/fzf)", text)
-        self.assertIn("git: 2.56.0 (/bin/git)", text)
+        self.assertIn("textual: test-1.0 [OK]", text)
+        self.assertIn("rich: test-1.0 [OK]", text)
+        self.assertIn("yosys: Yosys test (/bin/yosys) [OK]", text)
+        self.assertIn("slang: slang version test (/bin/slang) [OK]", text)
+        self.assertIn("fzf: 0.74.5 (/bin/fzf) [OK]", text)
+        self.assertIn("git: 2.56.0 (/bin/git) [OK]", text)
+        required = text.index("required dependencies:")
+        optional = text.index("optional dependencies:")
+        self.assertLess(required, text.index("textual: test-1.0"))
+        self.assertLess(text.index("slang: slang version test"), optional)
+        self.assertLess(optional, text.index("fzf: 0.74.5"))
         self.assertIn("config:", text)
         self.assertIn("  system: ", text)
         self.assertIn("  user: ", text)
         self.assertIn("  project: ", text)
+
+    def test_version_debug_marks_missing_packages(self) -> None:
+        out = io.StringIO()
+        with mock.patch(
+            "tren.__main__._source_root", return_value=None
+        ), mock.patch(
+            "tren.__main__._installed_version", return_value=None
+        ), mock.patch(
+            "tren.__main__._tool_lines", return_value=[]
+        ), mock.patch(
+            "tren.__main__._slang_lines", return_value=[]
+        ), mock.patch(
+            "tren.__main__._fzf_line", return_value=[]
+        ), mock.patch(
+            "tren.__main__._git_line", return_value=[]
+        ):
+            with redirect_stdout(out):
+                code = cli.main(["--version-debug"])
+        text = out.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("textual: not installed [MISSING]", text)
+        self.assertIn("rich: not installed [MISSING]", text)
 
     def test_version_debug_warns_when_tools_are_missing(self) -> None:
         out = io.StringIO()
@@ -205,10 +236,11 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("warning: yosys not found on PATH", text)
         self.assertIn("warning: slang not found on PATH", text)
-        self.assertIn("yosys: not found", text)
-        self.assertIn("slang: not found", text)
+        self.assertIn("yosys: not found [MISSING]", text)
+        self.assertIn("slang: not found [MISSING]", text)
         self.assertIn(
-            "git: not found (optional, the picker git mode is unavailable)",
+            "git: not found (optional, the picker git mode is unavailable) "
+            "[MISSING]",
             text,
         )
         self.assertNotIn("warning: git", text)
@@ -239,7 +271,7 @@ class VersionTests(unittest.TestCase):
         self.assertIn(f"warning: {warning}", text)
         self.assertIn(
             "slang: not SystemVerilog slang "
-            "(/nix/store/x-shader-slang/bin/slang)",
+            "(/nix/store/x-shader-slang/bin/slang) [MISSING]",
             text,
         )
 

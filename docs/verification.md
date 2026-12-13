@@ -71,7 +71,7 @@ Pure Python plus `make -n` dry runs of the Makefile. 728 tests.
   `tren.__version__`, the README install tag and `tren --version` agree. The
   command also reports the Python version and, in a source checkout, the
   short Git SHA as `dev-<sha>`. `--version-debug` adds interpreter, platform,
-  package, dependency, external tool and configuration paths.
+  package, required and optional dependency status, and configuration paths.
 - **Clipboard** (`tests/test_clipboard.py`): provider selection for `auto`,
   `tmux` and `osc52`, the explicit-provider override, the missing-tmux
   fallback, and the tmux writer's argv, stdin and error paths.

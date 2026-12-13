@@ -89,16 +89,18 @@ Use these options as the first argument. They do not open the TUI.
 |---|---|
 | `-h`, `--help` | Print the usage text and exit 0. |
 | `-V`, `--version` | Print the version, the Python version, and the source SHA in a checkout. |
-| `--version-debug` | Print the version line, then the interpreter, platform, package path, Git state, dependency versions, external tool versions and paths, and configuration paths. |
+| `--version-debug` | Print the version line, then the interpreter, platform, package path, Git state, required and optional dependency status, and configuration paths. |
 | `--debug-config` | Print every effective configuration value as TOML and exit 0. |
 | `--debug-config-origins` | Print only the values that a TOML file set, grouped by file, and exit 0. |
 
-`--version-debug` reports the yosys and slang versions and paths from `PATH`.
+`--version-debug` groups the dependencies into a required section and an
+optional section. Each dependency line ends in `[OK]` or `[MISSING]`.
+It reports the yosys and slang versions and paths from `PATH`.
 It prints a warning when either tool is missing, and when `slang` is not the
 SystemVerilog compiler (for example the Shader Slang program that kitty puts
 on `PATH`). Elaboration prints the same warning before it runs a backend.
-The line also reports fzf and git, which are optional. A missing fzf or git
-is not a warning.
+The optional section reports fzf and git. A missing fzf or git is not a
+warning, but its line still ends in `[MISSING]`.
 
 `--version-debug` does not read the configuration files. Use `--debug-config`
 for the values. See [Configuration](configuration.md) for the configuration
