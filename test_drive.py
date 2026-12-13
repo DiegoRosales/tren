@@ -321,7 +321,7 @@ async def drive_fixture() -> None:
         assert app.active == "tree", "pressing 1 should reactivate the tree pane"
 
         # the active-pane cue must be symmetric — exactly one pane
-        # lifted to PANE_BG_ACTIVE, the other two at PANE_BG_IDLE. Pilot can
+        # painted PANE_BG_ACTIVE, the other two at PANE_BG_IDLE. Pilot can
         # only assert the style value; that the *tree* actually repaints is a
         # real-terminal check (tools/pane_cue_capture.sh), because textual's
         # Tree caches rendered lines and used to keep the old background.

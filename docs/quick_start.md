@@ -173,7 +173,7 @@ as it is; `--out`, `--name`, `--top`, and `--format` do not apply.
 
 ## Use the screen
 
-The screen has three panes. The active pane is lighter than the other two.
+The screen has three panes. The active pane is darker than the other two.
 
 | Key | Effect |
 |---|---|

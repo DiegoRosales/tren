@@ -110,9 +110,10 @@ if TYPE_CHECKING:
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "demo-tree.json"
 
-# active-pane cue: the pane 1/2/3 acts on is lifted out of the background
-PANE_BG_ACTIVE = "#262626"
-PANE_BG_IDLE = "#121212"
+# active-pane cue: the pane 1/2/3 acts on uses the darkest surface, so its
+# text keeps the most contrast. The idle panes use the lighter surface.
+PANE_BG_ACTIVE = "#121212"
+PANE_BG_IDLE = "#262626"
 # status line background: distinctly a chrome bar, not a pane
 STATUS_BG = "#1e1e1e"
 # warning marks on the status line: the amber used by the rebuild marker
@@ -621,7 +622,7 @@ Committed, a bottom pane lists the matched source lines (vim's
         self.listwidget.border_title = "results"
         self.matchlist.border_title = "matches"
         # the matches and results panes share one cursor: painting the active
-        # pane lifts it like the app's own pane cue
+        # pane darkens it like the app's own pane cue
         self._paint_panes()
         self._show_window()
         self.inputwidget.focus()
@@ -788,7 +789,7 @@ Committed, a bottom pane lists the matched source lines (vim's
             )
 
     def _paint_panes(self) -> None:
-        """Lift the active pane (results or matches) above the other."""
+        """Give the active pane (results or matches) the darker surface."""
         for widget, pid in (
             (self.listwidget, "results"),
             (self.matchlist, "matches"),

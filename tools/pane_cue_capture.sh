@@ -126,7 +126,7 @@ for pane, active in (("1", "tree"), ("2", "source"), ("3", "ports")):
             else:
                 # An idle pane may legitimately carry no background code (tmux
                 # drops it when it matches what is in effect); what it must
-                # never do is paint the active colour or anything lighter.
+                # never do is paint the active colour or anything darker.
                 ok = got in (want, None)
             if not ok:
                 failures.append(

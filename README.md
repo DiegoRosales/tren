@@ -204,7 +204,7 @@ else.
 
 The screen has three panes: the hierarchy tree, the focused RTL source, and
 module parameters and ports. Select a pane with `1`, `2`, or `3`. The active
-pane is lighter than the other panes. Press `z` to zoom it.
+pane is darker than the other panes. Press `z` to zoom it.
 
 The tree starts at the top module. Expand scopes to see their child scopes,
 ports, and nets. Selecting a module shows its instantiation in the parent;
