@@ -121,8 +121,12 @@ target or at least one `-f`/`--file`; the command stops when it gets both. In
 a terminal, no target and no `-f` opens the welcome screen; without a
 terminal, the command stops with an error. A `-f` path resolves from the
 current directory, the same as `<target>`. `--root` anchors the paths stored
-in the manifest and the tool calls, not the input paths. A missing file warns
-and is skipped; the command stops when every listed file is missing.
+in the manifest and the tool calls, not the input paths. A design file's
+`root` key replaces that anchor and becomes the working directory when the
+file opens; a different `--root` is ignored with a warning. The run log, the
+error log, `--out` and the cache resolve from the invocation directory, so
+they stay there after the move. A missing file warns and is skipped; the
+command stops when every listed file is missing.
 
 A directory that holds exactly one design file uses that file. More than one
 design file stops with an error. A design file and a `.f` filelist also stop
@@ -133,8 +137,8 @@ with an error. Both errors ask for one explicit target.
 | `-f`, `--file PATH` | none | Add a source file. Repeat the option to list several files. The list replaces the target. A missing file warns and is skipped. |
 | `-D`, `--define NAME[=VALUE]` | none | Define a macro. No value means `1`. A value must be one token. Repeat the option for more macros. A repeated name warns; the last value wins. A `.f` filelist accepts `-D`, `+define+`, and `--define-macro`. |
 | `-G`, `--param NAME=VALUE` | none | Override a top-level parameter. Repeat the option for more parameters. A repeated name warns; the last value wins. A value must be one token. A `.f` filelist accepts the same `-G NAME=VALUE` line. |
-| `--root DIR` | current directory | Anchor for stored relative paths and for the backend tools. |
-| `--cache DIR` | `cache.dir` | IR cache directory. A relative path resolves from the current directory. |
+| `--root DIR` | current directory | Anchor for stored relative paths and for the backend tools. A design file's `root` key wins over it. |
+| `--cache DIR` | `cache.dir` | IR cache directory. A relative path resolves from the invocation directory. |
 | `--refresh` | off | Rebuild the IR even when the cache has an entry. |
 | `--out PATH` | none | Write the imported manifest. A `.tren.toml` name writes a design file. An existing directory receives `PATH/manifest.json`. |
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
@@ -358,11 +362,14 @@ current directory when `--root` is absent.
 
 A `.tren.toml` design file holds the same fields in TOML. The names stay the
 same, except that `defines` and `params` become tables of string to string.
-Its source and incdir paths are relative to the design file.
+Its source and incdir paths are relative to the design file, or to the
+directory its optional `root` key names. A relative `root` resolves from the
+design file.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | Design name. |
+| `root` | string | Optional root directory for relative `sources` and `incdirs` (design file only). A relative value resolves from the design file. `tren open` changes the working directory to this root when it opens the file. |
 | `sources` | list of strings | Source files. |
 | `incdirs` | list of strings | Include directories. |
 | `defines` | list of pairs | Preprocessor defines as `[name, value]`. A repeated name uses the last value; the CLI warns. |

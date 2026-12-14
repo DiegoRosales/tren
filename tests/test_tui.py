@@ -32,6 +32,7 @@ from tren.config import Config  # noqa: E402
 from tren.designfile import (  # noqa: E402
     DESIGN_SUFFIX,
     DesignDigest,
+    design_file_root,
     read_design_file,
     write_design_file,
 )
@@ -2410,6 +2411,28 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                     f"wrote design file {written}",
                     " ".join(message for message, _ in notes),
                 )
+
+    async def test_w_keeps_the_design_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design = root / "design.tren.toml"
+            design.write_text('root = "."\nsources = ["top.sv"]\n')
+            app = self._app(root, design_path=design, design_root=root)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("w")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                self.assertEqual(modal.inputwidget.value, str(design))
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+
+                self.assertEqual(design_file_root(design), root)
+                self.assertIn('root = "."', design.read_text())
 
     async def test_a_typed_name_without_a_suffix_gets_one(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -78,6 +78,7 @@ from .config import Config, ConfigError, load_config
 from .designfile import (
     DESIGN_SUFFIX,
     DesignDigest,
+    design_file_root,
     design_file_top,
     is_design_file,
     is_project_config_name,
@@ -1461,6 +1462,7 @@ class TrenApp(App[None]):
         manifest: Manifest | None = None,
         manifest_path: Path | None = None,
         design_path: Path | None = None,
+        design_root: Path | None = None,
         cache: Path | None = None,
         error_log: Path | None = None,
         elaborator: Elaborator | None = None,
@@ -1484,6 +1486,9 @@ class TrenApp(App[None]):
                 ),
                 design_path=(
                     None if design_path is None else Path(design_path)
+                ),
+                design_root=(
+                    None if design_root is None else Path(design_root)
                 ),
             )
         # The launch request that opened this session. When it is set, the
@@ -4211,7 +4216,12 @@ class TrenApp(App[None]):
         if path is None or project is None:
             return
         try:
-            written = write_design_file(project.manifest, path, project.root)
+            written = write_design_file(
+                project.manifest,
+                path,
+                project.root,
+                design_root=project.design_root,
+            )
         except (OSError, ValueError) as exc:
             self.notify(
                 f"could not write {path}: {exc}",
@@ -4439,6 +4449,9 @@ class TrenApp(App[None]):
                 base=project.root if ephemeral else None,
             )
             named_top = design_file_top(path, data=data)
+            reloaded_root = None if ephemeral else design_file_root(
+                path, data=data
+            )
         except (OSError, ValueError) as exc:
             self.notify(
                 f"reload failed: {exc}",
@@ -4472,6 +4485,9 @@ class TrenApp(App[None]):
                 message = f"reloaded design from temporary file {path}"
             else:
                 self._set_design_digest(reloaded_digest)
+                self.project = replace(
+                    self.project, design_root=reloaded_root
+                )
                 message = f"reloaded design from {path}"
             self._update_title()
             self.notify(message, timeout=6, markup=False)

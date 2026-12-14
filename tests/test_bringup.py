@@ -30,6 +30,7 @@ from tren.bringup import (  # noqa: E402
     load_target,
     main,
     opened_design_file,
+    opened_design_root,
     run_tui,
 )
 from tren.config import Config  # noqa: E402
@@ -87,6 +88,28 @@ class TargetDispatchTests(unittest.TestCase):
             design = root / "design.tren.toml"
             design.write_text('sources = ["a.sv"]\n')
             self.assertEqual(opened_design_file(root), design.resolve())
+
+    def test_a_rooted_design_file_names_its_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            design = root / "config" / "design.tren.toml"
+            design.write_text('root = ".."\nsources = ["a.sv"]\n')
+            self.assertEqual(opened_design_root(design), root.resolve())
+            self.assertEqual(opened_design_root(root / "config"), root.resolve())
+
+    def test_a_design_file_without_a_root_names_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design = root / "design.tren.toml"
+            design.write_text('sources = ["a.sv"]\n')
+            self.assertIsNone(opened_design_root(design))
+
+    def test_a_source_target_names_no_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "a.sv"
+            source.write_text("")
+            self.assertIsNone(opened_design_root(source))
 
     def test_a_directory_without_one_design_file_names_none(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -542,7 +565,7 @@ class LaunchTests(unittest.TestCase):
             kwargs = launch.call_args.kwargs
             self.assertIs(kwargs["manifest"], manifest)
             self.assertEqual(kwargs["manifest_path"], out.resolve())
-            self.assertEqual(kwargs["cache"], Path(Config().cache_dir))
+            self.assertEqual(kwargs["cache"], Path(Config().cache_dir).resolve())
 
     def test_main_passes_a_design_file_out_as_the_design_path(self) -> None:
         design = Design(top="top")
@@ -672,7 +695,8 @@ class LaunchTests(unittest.TestCase):
             code = main(["a.sv", "--error-log", "logs/fail.log", "--nolog"])
         self.assertEqual(code, 0)
         self.assertEqual(
-            launch.call_args.kwargs["error_log"], Path("logs/fail.log")
+            launch.call_args.kwargs["error_log"],
+            Path("logs/fail.log").resolve(),
         )
 
     def test_run_tui_passes_the_session_state_to_the_app(self) -> None:
@@ -687,6 +711,7 @@ class LaunchTests(unittest.TestCase):
                 manifest=manifest,
                 manifest_path=Path("/project/manifest.json"),
                 design_path=Path("/project/design.tren.toml"),
+                design_root=Path("/project"),
                 cache=Path("/cache"),
             )
         app.assert_called_once_with(
@@ -696,6 +721,7 @@ class LaunchTests(unittest.TestCase):
             manifest=manifest,
             manifest_path=Path("/project/manifest.json"),
             design_path=Path("/project/design.tren.toml"),
+            design_root=Path("/project"),
             cache=Path("/cache"),
             error_log=None,
             request=None,
@@ -818,7 +844,9 @@ class LaunchTests(unittest.TestCase):
         ):
             code = main(["a.sv", "--nolog"])
         self.assertEqual(code, 0)
-        self.assertEqual(load.call_args.kwargs["cache"], Path("config-cache"))
+        self.assertEqual(
+            load.call_args.kwargs["cache"], Path("config-cache").resolve()
+        )
 
     def test_explicit_cache_overrides_the_config(self) -> None:
         design = Design(top="top")
@@ -833,7 +861,234 @@ class LaunchTests(unittest.TestCase):
         ):
             code = main(["a.sv", "--cache", "cli-cache", "--nolog"])
         self.assertEqual(code, 0)
-        self.assertEqual(load.call_args.kwargs["cache"], Path("cli-cache"))
+        self.assertEqual(
+            load.call_args.kwargs["cache"], Path("cli-cache").resolve()
+        )
+
+    def test_main_moves_to_the_design_root(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "project"
+            (project / "config").mkdir(parents=True)
+            design_file = project / "config" / "design.tren.toml"
+            design_file.write_text('root = ".."\nsources = ["a.sv"]\n')
+            elsewhere = Path(td) / "elsewhere"
+            elsewhere.mkdir()
+            before = Path.cwd()
+            try:
+                os.chdir(elsewhere)
+                with mock.patch(
+                    "tren.bringup.load_config",
+                    return_value=_loaded(Config()),
+                ), mock.patch(
+                    "tren.bringup.load_target",
+                    return_value=(manifest, design),
+                ) as load, mock.patch(
+                    "tren.bringup.run_tui"
+                ) as launch, redirect_stdout(io.StringIO()):
+                    code = main([str(design_file), "--nolog"])
+
+                self.assertEqual(code, 0)
+                self.assertEqual(Path.cwd(), project.resolve())
+                self.assertEqual(
+                    load.call_args.kwargs["root"], project.resolve()
+                )
+                self.assertEqual(
+                    launch.call_args.args[1], project.resolve()
+                )
+                self.assertEqual(
+                    launch.call_args.kwargs["design_root"], project.resolve()
+                )
+                self.assertEqual(
+                    launch.call_args.kwargs["design_path"],
+                    design_file.resolve(),
+                )
+            finally:
+                os.chdir(before)
+
+    def test_main_keeps_the_working_directory_without_a_root(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design_file = root / "design.tren.toml"
+            design_file.write_text('sources = ["a.sv"]\n')
+            before = Path.cwd()
+            try:
+                os.chdir(root)
+                with mock.patch(
+                    "tren.bringup.load_config",
+                    return_value=_loaded(Config()),
+                ), mock.patch(
+                    "tren.bringup.load_target",
+                    return_value=(manifest, design),
+                ), mock.patch(
+                    "tren.bringup.run_tui"
+                ) as launch, redirect_stdout(io.StringIO()):
+                    code = main([str(design_file), "--nolog"])
+
+                self.assertEqual(code, 0)
+                self.assertEqual(Path.cwd(), root)
+                self.assertIsNone(launch.call_args.kwargs["design_root"])
+            finally:
+                os.chdir(before)
+
+    def test_a_bad_design_root_stops_the_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            design_file = Path(td) / "design.tren.toml"
+            design_file.write_text('root = "missing"\n')
+            stderr = io.StringIO()
+            with mock.patch(
+                "tren.bringup.load_config", return_value=_loaded(Config())
+            ), mock.patch(
+                "tren.bringup.load_target"
+            ) as load, redirect_stdout(
+                io.StringIO()
+            ), redirect_stderr(stderr):
+                code = main([str(design_file), "--nolog"])
+            self.assertEqual(code, 2)
+            self.assertIn("root", stderr.getvalue())
+            load.assert_not_called()
+
+    def test_an_explicit_root_that_disagrees_warns(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "project"
+            (project / "config").mkdir(parents=True)
+            design_file = project / "config" / "design.tren.toml"
+            design_file.write_text('root = ".."\nsources = ["a.sv"]\n')
+            elsewhere = Path(td) / "elsewhere"
+            elsewhere.mkdir()
+            before = Path.cwd()
+            stderr = io.StringIO()
+            try:
+                with mock.patch(
+                    "tren.bringup.load_config",
+                    return_value=_loaded(Config()),
+                ), mock.patch(
+                    "tren.bringup.load_target",
+                    return_value=(manifest, design),
+                ) as load, mock.patch(
+                    "tren.bringup.run_tui"
+                ) as launch, redirect_stdout(
+                    io.StringIO()
+                ), redirect_stderr(stderr):
+                    code = main(
+                        [
+                            str(design_file),
+                            "--root",
+                            str(elsewhere),
+                            "--nolog",
+                        ]
+                    )
+
+                self.assertEqual(code, 0)
+                self.assertIn("wins over --root", stderr.getvalue())
+                self.assertEqual(
+                    load.call_args.kwargs["root"], project.resolve()
+                )
+                self.assertEqual(Path.cwd(), project.resolve())
+                self.assertEqual(
+                    launch.call_args.kwargs["design_root"], project.resolve()
+                )
+            finally:
+                os.chdir(before)
+
+    def test_a_failed_rooted_open_keeps_the_working_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "project"
+            (project / "config").mkdir(parents=True)
+            design_file = project / "config" / "design.tren.toml"
+            design_file.write_text('root = ".."\nsources = "x"\n')
+            elsewhere = Path(td) / "elsewhere"
+            elsewhere.mkdir()
+            before = Path.cwd()
+            try:
+                os.chdir(elsewhere)
+                with mock.patch(
+                    "tren.bringup.load_config",
+                    return_value=_loaded(Config()),
+                ), redirect_stdout(io.StringIO()), redirect_stderr(
+                    io.StringIO()
+                ):
+                    code = main([str(design_file), "--nolog"])
+
+                self.assertEqual(code, 2)
+                self.assertEqual(Path.cwd(), elsewhere)
+            finally:
+                os.chdir(before)
+
+    def test_relative_command_paths_resolve_from_the_invocation(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with mock.patch(
+            "tren.bringup.load_config", return_value=_loaded(Config())
+        ), mock.patch(
+            "tren.bringup.load_target", return_value=(manifest, design)
+        ) as load, mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
+            io.StringIO()
+        ):
+            code = main(
+                [
+                    "a.sv",
+                    "--out",
+                    "out.tren.toml",
+                    "--cache",
+                    "cache",
+                    "--error-log",
+                    "errors.log",
+                    "--nolog",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            load.call_args.kwargs["out"], Path("out.tren.toml").resolve()
+        )
+        self.assertEqual(
+            load.call_args.kwargs["cache"], Path("cache").resolve()
+        )
+        self.assertEqual(
+            launch.call_args.kwargs["error_log"], Path("errors.log").resolve()
+        )
+
+    def test_out_design_file_drops_the_input_design_root(self) -> None:
+        design = Design(top="top")
+        manifest = Manifest(sources=("a.sv",))
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "project"
+            (project / "config").mkdir(parents=True)
+            design_file = project / "config" / "design.tren.toml"
+            design_file.write_text('root = ".."\nsources = ["a.sv"]\n')
+            out = Path(td) / "out.tren.toml"
+            before = Path.cwd()
+            try:
+                with mock.patch(
+                    "tren.bringup.load_config",
+                    return_value=_loaded(Config()),
+                ), mock.patch(
+                    "tren.bringup.load_target",
+                    return_value=(manifest, design),
+                ), mock.patch(
+                    "tren.bringup.run_tui"
+                ) as launch, redirect_stdout(io.StringIO()):
+                    code = main(
+                        [
+                            str(design_file.parent),
+                            "--out",
+                            str(out),
+                            "--nolog",
+                        ]
+                    )
+
+                self.assertEqual(code, 0)
+                self.assertIsNone(launch.call_args.kwargs["design_root"])
+                self.assertEqual(
+                    launch.call_args.kwargs["design_path"], out.resolve()
+                )
+            finally:
+                os.chdir(before)
 
 
 class NoTargetWelcomeTests(unittest.TestCase):

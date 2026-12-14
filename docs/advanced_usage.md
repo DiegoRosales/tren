@@ -114,6 +114,24 @@ the tool calls. An unknown key, a wrong type or malformed TOML stops the read
 with an error that names the file, so a typo cannot change the design in
 silence.
 
+An optional `root` key names the directory that relative `sources` and
+`incdirs` entries resolve from. A relative value resolves from the design
+file. `tren open` also changes its working directory to that root, so the
+pickers and the recent entry share the anchor. The run log, the error log,
+`--out` and the cache stay in the directory where you ran the command. A
+design file in `proj/config/` can therefore name the source tree next to it:
+
+```toml
+root = "../hdl"
+sources = ["rtl/alu_top.sv"]
+incdirs = ["include", "rtl"]
+```
+
+Those entries resolve from `proj/hdl`, not from `proj/config`. A root that
+does not name a directory stops the open with an error. An explicit `--root`
+that disagrees with the key is ignored with a warning: the key wins. Press
+`w` keeps the key of the file the session opened.
+
 Keep the source directories in `incdirs` when a header sits next to its
 source. `slang` and Vivado resolve a relative `` `include `` from the
 including file's directory. yosys also searches the source directory and the
@@ -154,7 +172,8 @@ unchanged, after a successful reload, when `w` saves a real design file, or
 when the live design changes. A relative `sources` or `incdirs` entry in the
 temporary draft resolves from the session root, so `new.sv` means
 `<session root>/new.sv`. A saved design file resolves a relative entry from
-its own directory instead, because the file moves with the design.
+its own directory instead, or from its `root` key when the file names one,
+because the file moves with the design.
 
 After the editor exits, TREN hashes the file. When the hash is the same, the
 design needs no reload. When the hash changed, TREN asks whether to reload the

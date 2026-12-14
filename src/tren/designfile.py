@@ -1,11 +1,17 @@
 """The TREN design file: a TOML manifest that `tren open` reopens.
 
-The file holds exactly the fields of `Manifest`, so the read and the write
-are lossless. Paths on disk are relative to the design file, so a design and
-its file survive a move together. A session-only temporary draft is the
+The file holds every `Manifest` field plus the optional `root` key. The key
+names the directory that the relative `sources` and `incdirs` entries
+resolve from. Without that key, paths are relative to the design file, so a
+design and its file survive a move together. A relative `root` value
+resolves from the design file. A session-only temporary draft is the
 exception: its paths are relative to the session root, because the draft does
 not move with the design. Paths in memory are relative to the session root,
 the same anchor a JSON manifest uses.
+
+The read and the write are lossless when the caller passes the file's root
+to `write_design_file` as ``design_root``. Without that argument the write
+drops the key, because `Manifest` has no root field.
 
 An unknown key, a wrong type or malformed TOML stops the read with an error
 that names the path. A typo therefore cannot change the design in silence.
@@ -67,7 +73,7 @@ def _read_toml(path: Path, data: bytes | None = None) -> dict:
         raise ValueError(f"{path}: invalid TOML: {exc}") from exc
 
 
-_STRING_FIELDS = ("name", "top", "frontend")
+_STRING_FIELDS = ("name", "root", "top", "frontend")
 _ARRAY_FIELDS = ("sources", "incdirs", "slang_flags", "yosys_flags", "blackboxes")
 _PAIR_FIELDS = ("defines", "params")
 _FIELDS = _STRING_FIELDS + _ARRAY_FIELDS + _PAIR_FIELDS
@@ -125,6 +131,44 @@ def _pairs(data: dict, key: str, path: Path) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
+def _design_root(data: dict, path: Path) -> Path | None:
+    """The root directory the file names, resolved; None when it names none.
+
+    A relative value resolves from the design file's directory. The value
+    must be a non-empty string that names an existing directory.
+    """
+    value = data.get("root")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{path}: 'root' must be a string, got {type(value).__name__}"
+        )
+    if not value.strip():
+        raise ValueError(f"{path}: 'root' must not be empty")
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        candidate = path.resolve().parent / candidate
+    candidate = candidate.resolve()
+    if not candidate.is_dir():
+        raise ValueError(
+            f"{path}: 'root' must name a directory, got {candidate}"
+        )
+    return candidate
+
+
+def design_file_root(path: str | Path, data: bytes | None = None) -> Path | None:
+    """The root directory a design file names, or None when it names none.
+
+    A relative value resolves from the design file's directory. A wrong type,
+    an empty value or a value that is not a directory raises ValueError with
+    the path. ``data`` is the file content when the caller already read it;
+    the parse then uses those bytes, not a new read.
+    """
+    path = Path(path)
+    return _design_root(_read_toml(path, data), path)
+
+
 def _root_relative(entry: str, base: Path, root: Path) -> str:
     """Express a design-file path relative to the session root."""
     candidate = Path(entry)
@@ -151,9 +195,10 @@ def read_design_file(
     """Read a ``.tren.toml`` design file into a Manifest.
 
     ``root`` anchors the returned paths. Source and incdir entries convert
-    from the design file's directory to ``root``, or from ``base`` when the
-    caller gives one. A blackbox glob or module name stays verbatim. A missing
-    field takes its default. An unknown key, a wrong type, a bad ``frontend``
+    from the directory the file's ``root`` key names, or from the file's own
+    directory when it names none. A ``base`` argument replaces both anchors.
+    A blackbox glob or module name stays verbatim. A missing field takes its
+    default. An unknown key, a wrong type, a bad ``frontend``, a bad ``root``
     and invalid TOML raise ValueError with the path. ``data`` is the file
     content when the caller already read it; the parse then uses those bytes,
     not a new read.
@@ -174,7 +219,13 @@ def read_design_file(
             f"got {frontend!r}"
         )
 
-    base = path.resolve().parent if base is None else Path(base).resolve()
+    file_root = _design_root(data, path)
+    if base is not None:
+        base = Path(base).resolve()
+    elif file_root is not None:
+        base = file_root
+    else:
+        base = path.resolve().parent
     sources = tuple(
         _root_relative(entry, base, root)
         for entry in _strings(data, "sources", path)
@@ -299,14 +350,17 @@ def write_design_file(
     root: str | Path,
     *,
     base: str | Path | None = None,
+    design_root: str | Path | None = None,
 ) -> Path:
     """Write ``manifest`` as a ``.tren.toml`` design file; return the path.
 
     ``root`` anchors the manifest's relative paths. The file stores its
     sources and incdirs relative to its own directory, or relative to ``base``
-    when the caller gives one. When ``base`` is not the file's own directory,
-    the header names the anchor instead of a reopen command. ``path`` resolves
-    from ``root`` when it is relative, and ``~`` is accepted. Parent
+    when the caller gives one. ``design_root`` writes the ``root`` key and
+    makes that directory the anchor instead. A write without ``design_root``
+    drops an existing ``root`` key. When the anchor is not the file's own
+    directory, the header names it instead of a reopen command. ``path``
+    resolves from ``root`` when it is relative, and ``~`` is accepted. Parent
     directories are made. The write is ASCII: a non-ASCII value becomes a
     ``\\uXXXX`` or ``\\UXXXXXXXX`` escape. A value with a surrogate code point
     raises ValueError and writes nothing.
@@ -317,7 +371,13 @@ def write_design_file(
         target = root / target
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    base = target.parent if base is None else Path(base).resolve()
+    if design_root is not None:
+        design_root = Path(design_root).expanduser().resolve()
+        base = design_root
+    elif base is None:
+        base = target.parent
+    else:
+        base = Path(base).resolve()
 
     if base == target.parent:
         header = (
@@ -334,18 +394,26 @@ def write_design_file(
         f"name = {_toml_string(manifest.name)}",
         f"top = {_toml_string(manifest.top)}",
         f"frontend = {_toml_string(manifest.frontend)}",
-        _toml_array(
-            "sources",
-            tuple(_file_relative(s, root, base) for s in manifest.sources),
-        ),
-        _toml_array(
-            "incdirs",
-            tuple(_file_relative(i, root, base) for i in manifest.incdirs),
-        ),
-        _toml_array("slang_flags", manifest.slang_flags),
-        _toml_array("yosys_flags", manifest.yosys_flags),
-        _toml_array("blackboxes", manifest.blackboxes),
     ]
+    if design_root is not None:
+        lines.append(
+            f"root = {_toml_string(os.path.relpath(design_root, target.parent))}"
+        )
+    lines.extend(
+        [
+            _toml_array(
+                "sources",
+                tuple(_file_relative(s, root, base) for s in manifest.sources),
+            ),
+            _toml_array(
+                "incdirs",
+                tuple(_file_relative(i, root, base) for i in manifest.incdirs),
+            ),
+            _toml_array("slang_flags", manifest.slang_flags),
+            _toml_array("yosys_flags", manifest.yosys_flags),
+            _toml_array("blackboxes", manifest.blackboxes),
+        ]
+    )
     defines = _merged(manifest.defines)
     params = _merged(manifest.params)
     if defines:

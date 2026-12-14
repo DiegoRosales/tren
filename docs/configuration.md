@@ -20,6 +20,9 @@ Discovery is deterministic. The user layer uses `XDG_CONFIG_HOME` only when it
 holds an absolute path. Outside a git repository only the current directory is
 searched for `.tren.toml`. Inside a repository the search stops at the root,
 and the nearest `.tren.toml` wins. The project layer never stacks two files.
+Discovery runs from the directory where you start `tren`. A design file's
+`root` key moves the session later, but it does not change which
+configuration files were read.
 
 Every key is optional. An unknown key, a wrong type or an invalid value stops
 the command and names the file and the key.

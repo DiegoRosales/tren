@@ -102,7 +102,9 @@ tren open path/to/project.xpr
 tren open path/to/manifest.json
 ```
 
-If a directory holds exactly one design file, `tren open` uses it.
+If a directory holds exactly one design file, `tren open` uses it. A design
+file can name a `root`; TREN then treats that directory as the session root,
+so the file can live outside the RTL tree.
 
 ### Start with no project
 

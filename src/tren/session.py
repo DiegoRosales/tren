@@ -4,7 +4,8 @@ A `Project` pairs the design with the manifest that produced it. The TUI
 receives this state once; later work adds source files and re-elaborates.
 `manifest_path` is None when the manifest lives only in memory.
 `design_path` names the `.tren.toml` design file the session opened or
-wrote; None when the session has no design file yet.
+wrote; None when the session has no design file yet. `design_root` is the
+root directory that file names, so a later write keeps the key.
 """
 
 from __future__ import annotations
@@ -26,3 +27,4 @@ class Project:
     cache: Path
     manifest_path: Path | None = None
     design_path: Path | None = None
+    design_root: Path | None = None

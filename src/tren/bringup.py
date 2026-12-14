@@ -18,6 +18,7 @@ The two subcommands stay available for scripted, non-interactive use:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ from . import log
 from .config import Config, ConfigError, load_config
 from .designfile import (
     DESIGN_SUFFIX,
+    design_file_root,
     is_design_file,
     is_project_config_name,
     load_manifest,
@@ -64,6 +66,15 @@ def _manifest_out_path(out: str | Path) -> Path:
     """Resolve ``--out``; an existing directory receives ``manifest.json``."""
     path = Path(out).resolve()
     return path / "manifest.json" if path.is_dir() else path
+
+
+def _resolved_path(path: str | Path | None) -> Path | None:
+    """Resolve a command-line path from the invocation directory.
+
+    The session can move to a design root later. A path the user typed must
+    keep the directory it was typed in, so resolve it first. None stays None.
+    """
+    return None if path is None else Path(path).resolve()
 
 
 def _write_manifest_file(manifest: Manifest, path: Path, root: Path) -> None:
@@ -111,6 +122,54 @@ def opened_design_file(target: str | Path | None) -> Path | None:
     if is_design_file(target) and target.is_file():
         return target.resolve()
     return None
+
+
+def opened_design_root(target: str | Path | None) -> Path | None:
+    """The root directory the design file a target opens names, or None.
+
+    The file's ``root`` key anchors its relative paths and the working
+    directory of the opened session. A target that opens no design file, or a
+    file with no root key, names none.
+    """
+    path = opened_design_file(target)
+    if path is None:
+        return None
+    return design_file_root(path)
+
+
+def _anchor_design_root(
+    request: LaunchRequest,
+    args: argparse.Namespace,
+    warnings: list[str],
+) -> tuple[LaunchRequest, Path | None]:
+    """Name the root a target's design file declares; return the request.
+
+    A relative target becomes absolute before the session moves, so the later
+    lookups stay valid. The request root becomes the design root, so the
+    tools and the paths in memory share the anchor. A different ``--root``
+    cannot win over the file, so it adds a warning. The caller moves to the
+    root only after the load succeeds.
+    """
+    root = opened_design_root(request.target)
+    if root is None:
+        return request, None
+    target = request.target
+    if target is not None and not Path(target).is_absolute():
+        target = Path(target).resolve()
+    request = replace(request, target=target, root=root)
+    if args.root_explicit:
+        given = Path(args.root).resolve()
+        if given != root:
+            warnings.append(
+                f"the design file root {root} wins over --root {given}"
+            )
+    return request, root
+
+
+def _enter_design_root(root: Path | None) -> None:
+    """Make the design root the working directory after a successful load."""
+    if root is not None:
+        os.chdir(root)
 
 
 def load_target(
@@ -227,6 +286,7 @@ def run_tui(
     manifest: Manifest | None = None,
     manifest_path: Path | None = None,
     design_path: Path | None = None,
+    design_root: Path | None = None,
     cache: Path | None = None,
     error_log: Path | None = None,
     request: LaunchRequest | None = None,
@@ -235,10 +295,12 @@ def run_tui(
 
     ``manifest``, ``manifest_path``, ``design_path`` and ``cache`` give the
     app the session state it needs to add sources and write a design file
-    later. They stay optional for callers that only have a design.
-    ``error_log`` is where a live rebuild writes its full failure; the CLI's
-    ``--error-log`` reaches it here. ``request`` is the launch request that
-    opened the session; the app uses it to keep the recent row current.
+    later. ``design_root`` is the root the opened design file names, so a
+    later write keeps that key. They stay optional for callers that only have
+    a design. ``error_log`` is where a live rebuild writes its full failure;
+    the CLI's ``--error-log`` reaches it here. ``request`` is the launch
+    request that opened the session; the app uses it to keep the recent row
+    current.
     """
     from .tui import TrenApp
 
@@ -249,6 +311,7 @@ def run_tui(
         manifest=manifest,
         manifest_path=manifest_path,
         design_path=design_path,
+        design_root=design_root,
         cache=cache,
         error_log=error_log,
         request=request,
@@ -284,7 +347,7 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
         help="add a source file; repeat the option to list several files",
     )
     parser.add_argument(
-        "--root", type=Path, default=Path.cwd(),
+        "--root", type=Path, default=None,
         help="anchor for stored relative paths and tools (default: current directory)",
     )
     parser.add_argument(
@@ -329,6 +392,14 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
         help="importer format (default: auto)",
     )
     args = parser.parse_args(argv)
+    args.root_explicit = args.root is not None
+    args.root = Path.cwd() if args.root is None else Path(args.root)
+    # The session can move to a design root. A path the user typed belongs
+    # to the directory it was typed in, so resolve it before the move.
+    args.cache = _resolved_path(args.cache)
+    args.out = _resolved_path(args.out)
+    args.error_log = _resolved_path(args.error_log)
+    args.log = _resolved_path(args.log)
     if args.files and args.target is not None:
         parser.error("give a target or -f/--file sources, not both")
     if not args.files and args.target is None and not can_run_tui():
@@ -409,6 +480,7 @@ def _present(
     settings: Config,
     cache: Path,
     warnings: list[str],
+    design_root: Path | None,
 ) -> None:
     imported = bool(request.files) or not is_manifest_target(request.target)
     if imported:
@@ -437,6 +509,8 @@ def _present(
         out_path = _manifest_out_path(args.out)
         if is_design_file(out_path):
             design_path = out_path
+            # The writer of --out never writes a root key.
+            design_root = None
         else:
             manifest_path = out_path
     _print_warnings(warnings)
@@ -451,6 +525,7 @@ def _present(
         manifest=manifest,
         manifest_path=manifest_path,
         design_path=design_path,
+        design_root=design_root,
         cache=cache,
         error_log=args.error_log,
         request=request,
@@ -476,11 +551,16 @@ def _open(
         print(f"tren: {exc}", file=sys.stderr)
         log.note(f"error: {exc}")
         return 2
-    cache = args.cache if args.cache is not None else Path(settings.cache_dir)
+    cache = (
+        args.cache
+        if args.cache is not None
+        else Path(settings.cache_dir).resolve()
+    )
     request = _request_from_args(args, defines, params)
 
     warnings: list[str] = []
     try:
+        request, design_root = _anchor_design_root(request, args, warnings)
         manifest, design = _load_request(
             request, args=args, cache=cache, warnings=warnings
         )
@@ -488,7 +568,7 @@ def _open(
         _print_warnings(warnings)
         report_failure(
             exc,
-            root=args.root,
+            root=request.root,
             warnings=warnings,
             path=args.error_log,
             prog=prog,
@@ -501,8 +581,11 @@ def _open(
         log.note(f"error: {exc}")
         return 2
 
+    _enter_design_root(design_root)
     record_open(request)
-    _present(manifest, design, request, args, settings, cache, warnings)
+    _present(
+        manifest, design, request, args, settings, cache, warnings, design_root
+    )
     return 0
 
 
@@ -518,7 +601,11 @@ def _welcome(
         print(f"tren: {exc}", file=sys.stderr)
         log.note(f"error: {exc}")
         return 2
-    cache = args.cache if args.cache is not None else Path(settings.cache_dir)
+    cache = (
+        args.cache
+        if args.cache is not None
+        else Path(settings.cache_dir).resolve()
+    )
     # --out describes an imported source target. A welcome request chooses
     # its own target, so the option cannot apply. Keep the other options.
     welcome_args = argparse.Namespace(**vars(args))
@@ -539,6 +626,9 @@ def _welcome(
             return 0
         warnings: list[str] = []
         try:
+            request, design_root = _anchor_design_root(
+                request, args, warnings
+            )
             manifest, design = _load_request(
                 request, args=welcome_args, cache=cache, warnings=warnings
             )
@@ -560,9 +650,17 @@ def _welcome(
             error_log = None
             log.note(f"welcome: open failed: {exc}")
             continue
+        _enter_design_root(design_root)
         record_open(request)
         _present(
-            manifest, design, request, welcome_args, settings, cache, warnings
+            manifest,
+            design,
+            request,
+            welcome_args,
+            settings,
+            cache,
+            warnings,
+            design_root,
         )
         return 0
 

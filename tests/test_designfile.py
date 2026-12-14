@@ -1,8 +1,9 @@
 """Unit tests for the TREN design file (`.tren.toml`).
 
 The file is the live manifest in TOML: a read after a write must give the
-same Manifest. Paths on disk are relative to the design file, so the file
-and the RTL keep one layout.
+same Manifest. Paths on disk are relative to the design file, or to the
+directory its optional `root` key names, so the file and the RTL keep one
+layout.
 
 Run:  nix develop . -c bash -c "PYTHONPATH=src python -m unittest discover -s tests"
 """
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.designfile import (  # noqa: E402
     DesignDigest,
+    design_file_root,
     design_file_top,
     is_design_file,
     load_manifest,
@@ -236,6 +238,132 @@ class DesignFileDigestTests(unittest.TestCase):
             self.assertEqual(manifest.sources, ("a.sv",))
             self.assertEqual(manifest.top, "alu")
             self.assertEqual(design_file_top(path, data=data), "alu")
+
+
+class DesignFileRootTests(unittest.TestCase):
+    def test_no_root_key_names_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.tren.toml"
+            path.write_text('sources = ["a.sv"]\n')
+            self.assertIsNone(design_file_root(path))
+
+    def test_a_relative_root_resolves_from_the_design_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "src").mkdir()
+            path = root / "design.tren.toml"
+            path.write_text('root = "src"\nsources = ["a.sv"]\n')
+
+            self.assertEqual(design_file_root(path), root / "src")
+            self.assertEqual(
+                read_design_file(path, root=root).sources, ("src/a.sv",)
+            )
+
+    def test_an_absolute_root_anchors_the_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            project = root / "project"
+            (project / "rtl").mkdir(parents=True)
+            design = root / "config" / "design.tren.toml"
+            design.parent.mkdir()
+            design.write_text(
+                f'root = "{project}"\nsources = ["rtl/top.sv"]\n'
+            )
+
+            self.assertEqual(design_file_root(design), project)
+            self.assertEqual(
+                read_design_file(design, root=root).sources,
+                ("project/rtl/top.sv",),
+            )
+
+    def test_the_root_key_wins_over_the_file_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            config = root / "config"
+            config.mkdir()
+            design = config / "design.tren.toml"
+            design.write_text('root = ".."\nsources = ["rtl/top.sv"]\n')
+
+            manifest = read_design_file(design, root=root)
+
+            self.assertEqual(manifest.sources, ("rtl/top.sv",))
+
+    def test_an_explicit_base_wins_over_the_root_key(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "other").mkdir()
+            design = root / "design.tren.toml"
+            design.write_text('root = "other"\nsources = ["a.sv"]\n')
+
+            manifest = read_design_file(design, root=root, base=root)
+
+            self.assertEqual(manifest.sources, ("a.sv",))
+
+    def test_a_wrong_root_type_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.tren.toml"
+            path.write_text("root = 3\n")
+            with self.assertRaises(ValueError) as caught:
+                design_file_root(path)
+            self.assertIn("root", str(caught.exception))
+
+    def test_an_empty_root_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.tren.toml"
+            path.write_text('root = ""\n')
+            with self.assertRaises(ValueError) as caught:
+                design_file_root(path)
+            self.assertIn("empty", str(caught.exception))
+
+    def test_a_root_that_is_not_a_directory_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "design.tren.toml"
+            path.write_text('root = "missing"\n')
+            with self.assertRaises(ValueError) as caught:
+                design_file_root(path)
+            self.assertIn("root", str(caught.exception))
+
+    def test_a_written_root_round_trips(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = Manifest(
+                name="demo", sources=("rtl/top.sv",), incdirs=("rtl",)
+            )
+            path = write_design_file(
+                manifest,
+                "config/design.tren.toml",
+                root,
+                design_root=root,
+            )
+            text = path.read_text()
+
+            self.assertIn('root = ".."', text)
+            self.assertIn('sources = ["rtl/top.sv"]', text)
+            self.assertEqual(design_file_root(path), root)
+            self.assertEqual(read_design_file(path, root=root), manifest)
+
+    def test_a_root_at_the_file_directory_is_written_as_a_dot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = write_design_file(
+                Manifest(sources=("a.sv",)),
+                "design.tren.toml",
+                root,
+                design_root=root,
+            )
+
+            self.assertIn('root = "."', path.read_text())
+            self.assertEqual(
+                read_design_file(path, root=root), Manifest(sources=("a.sv",))
+            )
+
+    def test_a_write_without_a_design_root_omits_the_key(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = write_design_file(
+                Manifest(sources=("a.sv",)), "d.tren.toml", root
+            )
+            self.assertNotIn("root =", path.read_text())
 
 
 class DesignFileTopTests(unittest.TestCase):
