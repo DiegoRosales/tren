@@ -1017,7 +1017,7 @@ class AddSourcesScreen(ModalScreen[list[Path] | None]):
 
 
 class DesignFileScreen(ModalScreen[Path | None]):
-    """Write the live design as a ``.tren.toml`` design file.
+    """Save the live design as a ``.tren.toml`` design file.
 
     The Input starts at the design file the session opened, or at
     ``<design name>.tren.toml`` under the session root. Enter checks the path
@@ -1042,7 +1042,7 @@ class DesignFileScreen(ModalScreen[Path | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label("Write the design file", id="design-file-title")
+            yield Label("Save the design file as", id="design-file-title")
             yield Input(
                 value=self.default,
                 placeholder="path to a .tren.toml file",
@@ -1050,7 +1050,7 @@ class DesignFileScreen(ModalScreen[Path | None]):
             )
             yield Label("", id="design-file-notice")
             yield Label(
-                "enter: write the design file; escape: close",
+                "enter: save the design file; escape: close",
                 id="design-file-hint",
             )
         yield Footer()
@@ -1381,7 +1381,8 @@ class TrenApp(App[None]):
         Binding("f", "resolve", "resolve box", priority=True),
         Binding("F", "resolve_fzf", "resolve box with fzf", priority=True),
         Binding("t", "switch_top", "switch top", priority=True),
-        Binding("w", "save_design", "write design file", priority=True),
+        Binding("w", "save_design", "save design file", priority=True),
+        Binding("W", "save_design_as", "save design file as", priority=True),
         Binding("y", "yank", "yank", priority=True),
         Binding("Y", "cycle_format", "fmt", priority=True),
         Binding("d", "trace_drivers", "drivers", priority=True),
@@ -4215,15 +4216,35 @@ class TrenApp(App[None]):
         return project
 
     def action_save_design(self) -> None:
-        """w: write the live design as a .tren.toml file that tren open reopens.
+        """w: write the live design to its opened design file, else ask for a path.
 
-        The modal prefills the design file the session opened, else
+        An opened design file is overwritten in place without a prompt. A
+        session with no design file opens the save screen, which prefills
         ``<design name>.tren.toml`` under the session root. The write is
         synchronous: one small text file.
         """
         project = self._design_project()
         if project is None:
             return
+        if project.design_path is not None:
+            self._design_saved(project.design_path)
+            return
+        self._open_save_design_screen(project)
+
+    def action_save_design_as(self) -> None:
+        """W: save the live design as a .tren.toml file at a chosen path.
+
+        The modal prefills the design file the session opened, else
+        ``<design name>.tren.toml`` under the session root. An existing
+        target needs a second Enter before the write.
+        """
+        project = self._design_project()
+        if project is None:
+            return
+        self._open_save_design_screen(project)
+
+    def _open_save_design_screen(self, project: Project) -> None:
+        """Open the save-as screen for the project."""
         if project.design_path is not None:
             default = str(project.design_path)
         else:

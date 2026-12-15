@@ -129,8 +129,8 @@ incdirs = ["include", "rtl"]
 
 Those entries resolve from `proj/hdl`, not from `proj/config`. A root that
 does not name a directory stops the open with an error. An explicit `--root`
-that disagrees with the key is ignored with a warning: the key wins. Press
-`w` keeps the key of the file the session opened.
+that disagrees with the key is ignored with a warning: the key wins. `w` and
+`W` keep the root key of the file the session opened.
 
 Keep the source directories in `incdirs` when a header sits next to its
 source. `slang` and Vivado resolve a relative `` `include `` from the
@@ -141,17 +141,22 @@ them.
 
 ### Save the design
 
-Press `w` in the explorer to write the open design as a `.tren.toml` design
-file. The prompt starts at the design file the session opened, or at
-`<design>.tren.toml` in the session root. A typed path with no suffix gets
-`.tren.toml` appended. A path with another suffix is refused. The bare
-`.tren.toml` name is the project configuration file, so a design file needs
-a name before the suffix.
+Press `w` in the explorer to save the open design to its `.tren.toml` design
+file. TREN overwrites the opened file without a prompt. When the session has no
+design file, `w` opens the save screen and asks for a path.
+
+Press `W` for Save As. The screen asks for the path, starting at the design
+file the session opened, or at `<design>.tren.toml` in the session root. A
+typed path with no suffix gets `.tren.toml` appended. A path with another
+suffix is refused. The bare `.tren.toml` name is the project configuration
+file, so a design file needs a name before the suffix. If the path names an
+existing file, the screen asks for a second `enter` to overwrite it.
 
 TREN never overwrites an opened design file on a live change. A source add, a
 black-box resolve, or a top switch changes the live manifest only. The top line
 then marks `project modified (w to save)` while the live manifest differs from
-the design file. Press `w` to write the file and clear the mark.
+the design file. Press `w` to write the opened file and clear the mark. Press
+`W` to write it to another path.
 
 To convert an existing JSON manifest, open the manifest and press `w`. The
 session reads the manifest and then writes it as a design file.
@@ -173,9 +178,9 @@ has no design file, `ctrl+e` writes the live manifest to a temporary
 `draft.tren.toml` file and opens that file. The temporary file is session-only.
 TREN does not make it the session design file, so `w` still saves a real file.
 TREN deletes the temporary file when the session ends, when the draft is
-unchanged, after a successful reload, when `w` saves a real design file, or
-when the live design changes. A relative `sources` or `incdirs` entry in the
-temporary draft resolves from the session root, so `new.sv` means
+unchanged, after a successful reload, when `w` or `W` saves a real design
+file, or when the live design changes. A relative `sources` or `incdirs` entry
+in the temporary draft resolves from the session root, so `new.sv` means
 `<session root>/new.sv`. A saved design file resolves a relative entry from
 its own directory instead, or from its `root` key when the file names one,
 because the file moves with the design.
@@ -186,7 +191,7 @@ design. Press `enter` to reload the file and replace the live design. Press
 `escape` to keep the live design and the temporary draft; the status line then
 marks `design file changed (ctrl+e)`. A later `ctrl+e` opens the kept draft and
 compares it with the digest taken when TREN wrote it. The mark stays until a
-reload succeeds or `w` writes the live design to the file.
+reload succeeds or `w` or `W` writes the live design to a design file.
 
 A successful reload writes the JSON manifest when the session opened one. When
 the session opened a saved design file, the reload does not rewrite that file,
@@ -235,8 +240,8 @@ once. The scope path decides the result:
 `enter` keeps the added files. The live design and the manifest then carry
 the new source, and the rebuild warnings replace the old ones. `escape`
 discards the files. A discard leaves the live design, the manifest, and the
-warnings unchanged. Neither answer writes a design file; `w` writes the live
-design when you choose.
+warnings unchanged. Neither answer writes a design file; `w` saves to the
+opened design file when you choose, and `W` saves to another path.
 
 `f` and `F` refuse these cases, and a notice names the reason:
 
@@ -255,7 +260,7 @@ open when the file has no module named `top`; pass `--top` with the real
 name before the session starts. A resolved target is written to the JSON
 manifest the session opened, when it has one, so the next `tren open` reads
 the extra source. A `.tren.toml` design file stays unchanged, and the top line
-marks the project modified until `w` writes it.
+marks the project modified until `w` writes it or `W` saves it as another file.
 
 `a` and `A` add source files as one batch and rebuild once. `A` falls back to
 the typed `a` input when fzf is absent. `a` also works without fzf: type a

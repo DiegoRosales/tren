@@ -124,8 +124,9 @@ or `F`. A session with no design file or manifest keeps the new file list, so
 a reopen loads the same sources. A session with a JSON manifest writes the
 sources into it and keeps the row on it. A session with a `.tren.toml` design
 file leaves the file unchanged and marks the project modified in the top line.
-Press `w` to write the design file; on a session that started from source files,
-the row then points at that design file. Each change replaces the row that
+Press `w` to save the design file, or `W` to save it as another file; on a
+session that started from source files, the row then points at that design
+file. Each change replaces the row that
 opened the session, so a session never leaves a trail of stale rows. A path
 that no longer exists stays in the list with a `(missing)` marker, and `enter`
 does not open it. Press `x` in the recent menu to forget the highlighted
@@ -165,12 +166,16 @@ Use `-D NAME[=VALUE]` to define a macro. Use `-G NAME=VALUE` to override a
 top-level parameter. Both options can be repeated. For design files and other
 options, see the [command reference](docs/command_reference.md).
 
-Press `w` in the explorer to save the open design as a `.tren.toml` design
-file. `tren open` reopens the written file, so a session that started from
-one source file keeps its sources, includes, macros and top module. TREN never
-overwrites an opened design file on its own. When a live change differs from
-the file - a new source, a resolved black box, or a new top module - the top
-line marks `project modified (w to save)` until you press `w`.
+Press `w` in the explorer to save the open design to its `.tren.toml` design
+file without a prompt. A session with no design file asks for the path first.
+`W` is Save As: it always shows the path prompt, prefilled with the opened
+file, and overwrites an existing file only after a second `enter`. `tren open`
+reopens the written file, so a session that started from one source file keeps
+its sources, includes, macros and top module. TREN never overwrites an opened
+design file on its own. When a live change differs from the file - a new
+source, a resolved black box, or a new top module - the top line marks
+`project modified (w to save)` until you press `w`, which overwrites the
+opened file without a prompt.
 
 For a Vivado project, TREN also reads the RTL includes. It ignores comments
 and checks every preprocessor branch. If an include is not in the project and
@@ -250,7 +255,8 @@ pane.
 | `f` | type the path of the files that declare the selected unresolved scope: enter adds each path, then ctrl+enter re-elaborates once; if the scope stays unresolved, keep or discard the files |
 | `F` | pick the files that declare the selected unresolved scope with fzf and re-elaborate (tab adds a file, enter applies; the search starts with the module name; without fzf, opens the f input) |
 | `t` | switch the top module: pick from every declared module, roots first, and re-elaborate the whole design |
-| `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens, and clear the project-modified mark |
+| `w` | write the live design to the opened design file (.tren.toml) without a prompt, or ask for a path when none is opened, and clear the project-modified mark |
+| `W` | save the live design as a TREN design file (.tren.toml) at a chosen path, prefilled with the opened file; an existing file asks for a second enter |
 | `ctrl+e` | open $EDITOR on the design file, or create a temporary one for this session when none exists; offer to reload the design when the file changed |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |

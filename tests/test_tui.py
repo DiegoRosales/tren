@@ -2414,7 +2414,9 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                     " ".join(message for message, _ in notes),
                 )
 
-    async def test_w_keeps_the_design_root(self) -> None:
+    async def test_w_overwrites_the_opened_design_file_and_keeps_the_root(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             design = root / "design.tren.toml"
@@ -2425,16 +2427,11 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await pilot.press("w")
                 await pilot.pause()
-                modal = app.screen
-                assert isinstance(modal, DesignFileScreen)
-                self.assertEqual(modal.inputwidget.value, str(design))
-                await pilot.press("enter")
-                await pilot.pause()
-                await pilot.press("enter")
-                await _wait_for(pilot, lambda: app.screen is not modal)
 
+                self.assertNotIsInstance(app.screen, DesignFileScreen)
                 self.assertEqual(design_file_root(design), root)
                 self.assertIn('root = "."', design.read_text())
+                self.assertIn("incdirs", design.read_text())
 
     async def test_a_typed_name_without_a_suffix_gets_one(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2534,7 +2531,9 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 await pilot.pause()
 
-    async def test_the_prefill_uses_the_opened_design_file(self) -> None:
+    async def test_W_prefills_the_opened_design_file_and_warns_overwrite(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             opened = root / "sources.tren.toml"
@@ -2543,7 +2542,7 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
 
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
-                await pilot.press("w")
+                await pilot.press("W")
                 await pilot.pause()
 
                 modal = app.screen
@@ -2564,6 +2563,33 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                 )
                 assert app.project is not None
                 self.assertEqual(app.project.design_path, opened.resolve())
+
+    async def test_W_saves_the_design_to_a_different_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            opened = root / "sources.tren.toml"
+            opened.write_text('sources = ["top.sv"]\n')
+            app = self._app(root, design_path=opened)
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("W")
+                await pilot.pause()
+                modal = app.screen
+                assert isinstance(modal, DesignFileScreen)
+                modal.inputwidget.value = "other"
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not modal)
+
+                other = (root / "other.tren.toml").resolve()
+                assert app.project is not None
+                self.assertEqual(
+                    read_design_file(other, root=root), app.project.manifest
+                )
+                self.assertEqual(app.project.design_path, other)
+                self.assertEqual(
+                    opened.read_text(), 'sources = ["top.sv"]\n'
+                )
 
     async def test_an_existing_file_asks_before_the_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2708,13 +2734,7 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
 
                 await pilot.press("w")
                 await pilot.pause()
-                save = app.screen
-                assert isinstance(save, DesignFileScreen)
-                self.assertEqual(save.inputwidget.value, str(design_path))
-                await pilot.press("enter")
-                await pilot.pause()
-                await pilot.press("enter")
-                await _wait_for(pilot, lambda: app.screen is not save)
+                self.assertNotIsInstance(app.screen, DesignFileScreen)
 
                 written = read_design_file(design_path, root=root)
                 self.assertEqual(written.sources, ("top.sv", "a.sv"))
@@ -2941,12 +2961,7 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
 
                 await pilot.press("w")
                 await pilot.pause()
-                modal = app.screen
-                self.assertIsInstance(modal, DesignFileScreen)
-                await pilot.press("enter")
-                await pilot.pause()
-                await pilot.press("enter")
-                await _wait_for(pilot, lambda: app.screen is not modal)
+                self.assertNotIsInstance(app.screen, DesignFileScreen)
                 status = self._status(app)
 
             self.assertNotIn(marker, status)

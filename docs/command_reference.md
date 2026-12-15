@@ -76,8 +76,9 @@ launch request. A session keeps one row, and that row follows the live state:
 added sources join the file list of a session that has no design file or
 manifest, and they are written into the JSON manifest of a session that has
 one. A session with a design file leaves the file unchanged on a live change
-and marks `project modified (w to save)` in the top line. A written design file
-becomes the target of its row. The path is
+and marks `project modified (w to save)` in the top line. Press `w` to save the
+live design to the opened design file without a prompt, or `W` to save it as
+another file. A written design file becomes the target of its row. The path is
 `$XDG_STATE_HOME/tren/recent.json`, or
 `~/.local/state/tren/recent.json` when `XDG_STATE_HOME` is unset or not
 absolute. `TREN_RECENT_FILE` overrides the path for tests and unusual
