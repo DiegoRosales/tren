@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -59,6 +60,7 @@ from tren.tui import (
     AddSourcesScreen,
     DesignFileScreen,
     DesignReloadScreen,
+    PROJECT_MODIFIED_MARK,
     ResolveKeepScreen,
     SearchScreen,
     TopModuleScreen,
@@ -2661,7 +2663,7 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                     " ".join(message for message, _ in notes),
                 )
 
-    async def test_an_add_sources_commit_rewrites_an_opened_design_file(
+    async def test_an_add_sources_commit_marks_the_project_modified(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2697,13 +2699,38 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 written = read_design_file(design_path, root=root)
+                self.assertEqual(written.sources, ("top.sv",))
+                self.assertTrue(app.design_modified)
+                self.assertIn(
+                    PROJECT_MODIFIED_MARK,
+                    str(app.query_one("#status").content),
+                )
+
+                await pilot.press("w")
+                await pilot.pause()
+                save = app.screen
+                assert isinstance(save, DesignFileScreen)
+                self.assertEqual(save.inputwidget.value, str(design_path))
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("enter")
+                await _wait_for(pilot, lambda: app.screen is not save)
+
+                written = read_design_file(design_path, root=root)
                 self.assertEqual(written.sources, ("top.sv", "a.sv"))
+                self.assertFalse(app.design_modified)
+                self.assertNotIn(
+                    PROJECT_MODIFIED_MARK,
+                    str(app.query_one("#status").content),
+                )
 
 
 class ManifestWriteTests(unittest.TestCase):
-    """A source add keeps every file the session opened in step."""
+    """A live change writes a JSON manifest and leaves a design file alone."""
 
-    def test_a_design_file_and_a_json_manifest_both_update(self) -> None:
+    def test_a_design_file_is_not_rewritten_and_a_json_manifest_updates(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             design_path = root / "design.tren.toml"
@@ -2721,15 +2748,40 @@ class ManifestWriteTests(unittest.TestCase):
             )
 
             changed = Manifest(sources=("top.sv", "a.sv"), name="memory")
-            app._write_manifest(changed)
+            assert app.project is not None
+            app.project = replace(app.project, manifest=changed)
+            app._write_json_manifest(changed)
 
             self.assertEqual(
                 read_design_file(design_path, root=root).sources,
-                ("top.sv", "a.sv"),
+                ("top.sv",),
             )
             self.assertEqual(
                 Manifest.read(manifest_path).sources, ("top.sv", "a.sv")
             )
+            self.assertTrue(app.design_modified)
+
+    def test_matching_the_baseline_clears_the_modified_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            design_path = root / "design.tren.toml"
+            opened = Manifest(sources=("top.sv",), name="memory")
+            write_design_file(opened, design_path, root)
+            app = TrenApp(
+                _add_design(resolved=True),
+                root=root,
+                settings=Config(),
+                manifest=opened,
+                design_path=design_path,
+            )
+            changed = Manifest(sources=("top.sv", "a.sv"), name="memory")
+            assert app.project is not None
+
+            app.project = replace(app.project, manifest=changed)
+            self.assertTrue(app.design_modified)
+
+            app.project = replace(app.project, manifest=opened)
+            self.assertFalse(app.design_modified)
 
 
 class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
@@ -2838,6 +2890,7 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(candidates[0].sources, ("top.sv", "a.sv"))
             self.assertNotIn("design file changed (ctrl+e)", status)
+            self.assertNotIn(PROJECT_MODIFIED_MARK, status)
             self.assertEqual(
                 app.design_digest, DesignDigest.read(design_path)
             )
@@ -4561,6 +4614,55 @@ class TopSwitchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.design.top, "core")
             self.assertEqual(app._selected_scope_path(), "core")
             self.assertEqual(app.title, "tren: core")
+
+    async def test_a_switch_top_leaves_the_design_file_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            old = Design(
+                top="top",
+                scopes=(
+                    Scope(name="top", module="top"),
+                    Scope(name="top.u_core", module="core"),
+                ),
+            )
+            new = Design(
+                top="core",
+                scopes=(Scope(name="core", module="core"),),
+            )
+            current = Manifest(sources=("a.sv",), top="top", name="live")
+            design_path = write_design_file(
+                current, root / "live.tren.toml", root
+            )
+            app = TrenApp(
+                old,
+                root=root,
+                settings=Config(),
+                manifest=current,
+                design_path=design_path,
+            )
+            app.notify = lambda message, **kwargs: None
+            app.elaborator = lambda manifest, warnings: new
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.press("t")
+                await _wait_for(pilot, lambda: app._top_switch is not None)
+                await pilot.press("j")
+                await pilot.press("enter")
+                await _wait_for(
+                    pilot,
+                    lambda: app.elaborating is None and app.design is new,
+                )
+
+                self.assertEqual(app.design.top, "core")
+                self.assertEqual(
+                    read_design_file(design_path, root=root).top, "top"
+                )
+                self.assertTrue(app.design_modified)
+                self.assertIn(
+                    PROJECT_MODIFIED_MARK,
+                    str(app.query_one("#status").content),
+                )
 
     async def test_a_failed_switch_keeps_the_old_design_and_cuts(self) -> None:
         old = _worker_design("old_out")

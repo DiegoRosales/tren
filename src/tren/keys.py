@@ -103,7 +103,7 @@ SCREEN_KEYS: tuple[KeyDoc, ...] = (
     KeyDoc("f", "type the path of the files that declare the selected unresolved scope: enter adds each path, then ctrl+enter re-elaborates once; if the scope stays unresolved, keep or discard the files"),
     KeyDoc("F", "pick the files that declare the selected unresolved scope with fzf and re-elaborate (tab adds a file, enter applies; the search starts with the module name; without fzf, opens the f input)"),
     KeyDoc("t", "switch the top module: pick from every declared module, roots first, and re-elaborate the whole design"),
-    KeyDoc("w", "write the live design as a TREN design file (.tren.toml) that tren open reopens"),
+    KeyDoc("w", "write the live design as a TREN design file (.tren.toml) that tren open reopens, and clear the project-modified mark"),
     KeyDoc("ctrl+e", "open $EDITOR on the design file, or create a temporary one for this session when none exists; offer to reload the design when the file changed"),
     KeyDoc("y", "yank the selection through the current path format and clipboard provider"),
     KeyDoc("Y", "cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview"),

@@ -148,6 +148,11 @@ file. The prompt starts at the design file the session opened, or at
 `.tren.toml` name is the project configuration file, so a design file needs
 a name before the suffix.
 
+TREN never overwrites an opened design file on a live change. A source add, a
+black-box resolve, or a top switch changes the live manifest only. The top line
+then marks `project modified (w to save)` while the live manifest differs from
+the design file. Press `w` to write the file and clear the mark.
+
 To convert an existing JSON manifest, open the manifest and press `w`. The
 session reads the manifest and then writes it as a design file.
 `tren open manifest.json --out <file>.tren.toml` is refused, because `--out`
@@ -181,7 +186,7 @@ design. Press `enter` to reload the file and replace the live design. Press
 `escape` to keep the live design and the temporary draft; the status line then
 marks `design file changed (ctrl+e)`. A later `ctrl+e` opens the kept draft and
 compares it with the digest taken when TREN wrote it. The mark stays until a
-reload succeeds or a design-file write makes the file match the live design.
+reload succeeds or `w` writes the live design to the file.
 
 A successful reload writes the JSON manifest when the session opened one. When
 the session opened a saved design file, the reload does not rewrite that file,
@@ -230,7 +235,8 @@ once. The scope path decides the result:
 `enter` keeps the added files. The live design and the manifest then carry
 the new source, and the rebuild warnings replace the old ones. `escape`
 discards the files. A discard leaves the live design, the manifest, and the
-warnings unchanged, and it never writes the design file.
+warnings unchanged. Neither answer writes a design file; `w` writes the live
+design when you choose.
 
 `f` and `F` refuse these cases, and a notice names the reason:
 
@@ -246,9 +252,10 @@ picker.
 switch the top among the modules the opened design declares. A single file
 target without `--top` uses `top` as the top module. The session does not
 open when the file has no module named `top`; pass `--top` with the real
-name before the session starts. A resolved target is written to the
-manifest or design file the session opened, when it has one, so the next
-`tren open` reads the extra source.
+name before the session starts. A resolved target is written to the JSON
+manifest the session opened, when it has one, so the next `tren open` reads
+the extra source. A `.tren.toml` design file stays unchanged, and the top line
+marks the project modified until `w` writes it.
 
 `a` and `A` add source files as one batch and rebuild once. `A` falls back to
 the typed `a` input when fzf is absent. `a` also works without fzf: type a

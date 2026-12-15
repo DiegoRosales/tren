@@ -42,11 +42,14 @@ appear while the tree is still being searched. Type a directory by hand when
 the picker cannot see it.
 
 The recent menu follows the live session. When you add source files with `a`,
-`A`, `f`, or `F`, a session with no design file keeps the new file list, and
-a session with one writes the sources into that file. When you press `w` to
-write a design file, the row points at that design file. Each change replaces
-the row that opened the session. A missing entry carries a `(missing)` marker,
-and `enter` does not open it. Press `x` in the recent menu to forget the
+`A`, `f`, or `F`, a session with no design file or manifest keeps the new
+file list, and a session with a JSON manifest writes the sources into that
+file. A session with a `.tren.toml` design file leaves the file unchanged and
+marks the project modified in the top line. When you press `w` to write a
+design file on a session that started from source files, the row points at
+that design file. Each change replaces the row that opened the session. A
+missing entry carries a `(missing)` marker, and
+`enter` does not open it. Press `x` in the recent menu to forget the
 highlighted entry.
 
 TREN stores the recent list in `$XDG_STATE_HOME/tren/recent.json`. Without

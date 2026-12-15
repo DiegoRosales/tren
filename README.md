@@ -121,9 +121,11 @@ only, and `enter` opens its highlighted row.
 
 The recent menu follows the live session. Add source files with `a`, `A`, `f`,
 or `F`. A session with no design file or manifest keeps the new file list, so
-a reopen loads the same sources. A session with one of those files writes the
-sources into it and keeps the row on it. Press `w` to write a design file, and
-the row points at that design file instead. Each change replaces the row that
+a reopen loads the same sources. A session with a JSON manifest writes the
+sources into it and keeps the row on it. A session with a `.tren.toml` design
+file leaves the file unchanged and marks the project modified in the top line.
+Press `w` to write the design file; on a session that started from source files,
+the row then points at that design file. Each change replaces the row that
 opened the session, so a session never leaves a trail of stale rows. A path
 that no longer exists stays in the list with a `(missing)` marker, and `enter`
 does not open it. Press `x` in the recent menu to forget the highlighted
@@ -165,7 +167,10 @@ options, see the [command reference](docs/command_reference.md).
 
 Press `w` in the explorer to save the open design as a `.tren.toml` design
 file. `tren open` reopens the written file, so a session that started from
-one source file keeps its sources, includes, macros and top module.
+one source file keeps its sources, includes, macros and top module. TREN never
+overwrites an opened design file on its own. When a live change differs from
+the file - a new source, a resolved black box, or a new top module - the top
+line marks `project modified (w to save)` until you press `w`.
 
 For a Vivado project, TREN also reads the RTL includes. It ignores comments
 and checks every preprocessor branch. If an include is not in the project and
@@ -245,7 +250,7 @@ pane.
 | `f` | type the path of the files that declare the selected unresolved scope: enter adds each path, then ctrl+enter re-elaborates once; if the scope stays unresolved, keep or discard the files |
 | `F` | pick the files that declare the selected unresolved scope with fzf and re-elaborate (tab adds a file, enter applies; the search starts with the module name; without fzf, opens the f input) |
 | `t` | switch the top module: pick from every declared module, roots first, and re-elaborate the whole design |
-| `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens |
+| `w` | write the live design as a TREN design file (.tren.toml) that tren open reopens, and clear the project-modified mark |
 | `ctrl+e` | open $EDITOR on the design file, or create a temporary one for this session when none exists; offer to reload the design when the file changed |
 | `y` | yank the selection through the current path format and clipboard provider |
 | `Y` | cycle the yank format (sv -> vivado -> yosys -> vcd) and the status path preview |

@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 728 tests.
+Pure Python plus `make -n` dry runs of the Makefile. 891 tests.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.
@@ -59,7 +59,10 @@ Pure Python plus `make -n` dry runs of the Makefile. 728 tests.
   is refused, and the bare `.tren.toml` config name is not a design file. The
   digest tests cover equal size and mtime with different bytes, hashing
   supplied bytes, and parsing supplied bytes; the top reader covers a named,
-  omitted and wrongly typed top.
+  omitted and wrongly typed top. The TUI tests assert that a live source add
+  or top switch leaves the opened design file unchanged and marks
+  `project modified (w to save)` in the top line, that `w` writes the file and
+  clears the mark, and that a JSON manifest still mirrors the live manifest.
 - **Manifest** (`tests/test_ir.py` + `cache`): canonical bytes stable across
   dict ordering; cache key changes with source mtime/size.
 - **Configuration** (`tests/test_config.py`): the four layers in precedence

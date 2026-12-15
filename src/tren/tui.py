@@ -119,6 +119,8 @@ PANE_BG_IDLE = "#262626"
 STATUS_BG = "#1e1e1e"
 # warning marks on the status line: the amber used by the rebuild marker
 STATUS_WARNING_STYLE = "bold #ffa62b"
+# the live manifest differs from the opened design file; w writes it
+PROJECT_MODIFIED_MARK = "  project modified (w to save)"
 # the live design no longer matches the design file it came from
 DESIGN_CHANGED_MARK = "  design file changed (ctrl+e)"
 # a yank marks the status line for a moment, so the user sees that the
@@ -1416,6 +1418,18 @@ class TrenApp(App[None]):
         if project is not None:
             self.project = replace(project, design=design)
 
+    @property
+    def design_modified(self) -> bool:
+        """True when the live manifest differs from the opened design file."""
+        project = self.project
+        baseline = self._design_baseline
+        return (
+            project is not None
+            and project.design_path is not None
+            and baseline is not None
+            and project.manifest != baseline
+        )
+
     def _update_title(self) -> None:
         """Name the live top in the terminal title."""
         self.title = f"tren: {self.design.top}"
@@ -1585,6 +1599,14 @@ class TrenApp(App[None]):
             except OSError:
                 self.design_digest = None
         self.design_out_of_sync = False
+        # The manifest in the opened design file. A live change that differs
+        # from it marks the project modified until w writes or a reload loads
+        # the file. None when the session has no design file.
+        self._design_baseline: Manifest | None = (
+            self.project.manifest
+            if self.project is not None and self.project.design_path is not None
+            else None
+        )
         # The session-only design draft for a project with no design file.
         # It lives in a TemporaryDirectory and never reaches Project.
         self._draft_dir: tempfile.TemporaryDirectory | None = None
@@ -4028,7 +4050,7 @@ class TrenApp(App[None]):
             target = design.scope(path)
             if target is not None and not target.unresolved:
                 self.set_design(design, manifest=manifest)
-                self._write_manifest(manifest)
+                self._write_json_manifest(manifest)
                 self._select_path(path)
                 self.notify(
                     f"resolved {module}",
@@ -4134,7 +4156,7 @@ class TrenApp(App[None]):
                 path for path in self._user_cut if path not in scope_names
             )
             self._user_cut.difference_update(dropped)
-            self._write_manifest(manifest)
+            self._write_json_manifest(manifest)
             self._select_path(design.top)
             self._update_title()
             self._refresh_status()
@@ -4233,6 +4255,7 @@ class TrenApp(App[None]):
             log.note(f"design file write failed: {path}: {exc}")
             return
         self.project = replace(project, design_path=written)
+        self._design_baseline = project.manifest
         log.note(f"design file written: {written}")
         self._discard_draft()
         self.design_out_of_sync = False
@@ -4484,6 +4507,7 @@ class TrenApp(App[None]):
                 self._refresh_status()
                 message = f"reloaded design from temporary file {path}"
             else:
+                self._design_baseline = manifest
                 self._set_design_digest(reloaded_digest)
                 self.project = replace(
                     self.project, design_root=reloaded_root
@@ -4552,7 +4576,7 @@ class TrenApp(App[None]):
             manifest: Manifest, design: Design, warnings: list[str]
         ) -> bool:
             self.set_design(design, manifest=manifest)
-            self._write_manifest(manifest)
+            self._write_json_manifest(manifest)
             resolved = before - _unresolved_scopes(design)
             if resolved:
                 self.notify(
@@ -4601,7 +4625,7 @@ class TrenApp(App[None]):
             )
             return
         self.set_design(candidate_design, manifest=candidate)
-        self._write_manifest(candidate)
+        self._write_json_manifest(candidate)
         self._select_path(path)
         self._publish_warnings(warnings)
         self._refresh_status()
@@ -4613,43 +4637,14 @@ class TrenApp(App[None]):
             markup=False,
         )
 
-    def _write_manifest(self, manifest: Manifest) -> None:
-        """Write the live manifest back to every file the session opened.
-
-        A design file and a JSON manifest both mirror the manifest while the
-        session runs, so a write updates each one that is set. A session with
-        neither keeps its manifest in memory. A write failure is reported but
-        does not undo the design, and it does not stop the other write: the
-        session can still use the new design, and the user can fix the path
-        or permissions.
-        """
-        project = self.project
-        if project is None:
-            return
-        if project.design_path is not None:
-            try:
-                write_design_file(manifest, project.design_path, project.root)
-            except (OSError, ValueError) as exc:
-                self.notify(
-                    f"could not write {project.design_path}: {exc}",
-                    title="design file not saved",
-                    severity="error",
-                    timeout=8,
-                    markup=False,
-                )
-                log.note(
-                    f"design file write failed: {project.design_path}: {exc}"
-                )
-            else:
-                log.note(f"design file written: {project.design_path}")
-                self._record_design_digest()
-        self._write_json_manifest(manifest)
-
     def _write_json_manifest(self, manifest: Manifest) -> None:
         """Write the manifest to the JSON manifest the session opened.
 
-        A session with no JSON manifest leaves the file it opened untouched.
-        A write failure is reported but does not undo the design.
+        A live change mirrors into a JSON manifest, because its format has no
+        comments or layout to preserve. A design file is never written here:
+        the status line marks the project modified until w writes it. A
+        session with no JSON manifest leaves its files untouched. A write
+        failure is reported but does not undo the design.
         """
         project = self.project
         if project is None or project.manifest_path is None:
@@ -5107,11 +5102,11 @@ class TrenApp(App[None]):
         return text
 
     def _status_text(self) -> RichText:
-        """The status line: the selection's path, plus the live rebuild state.
+        """The status line: the selection's path, plus the live design state.
 
-        A rebuild appends its own marker instead of replacing the path, so
-        the user keeps their place in the hierarchy while a slow elaboration
-        runs.
+        A rebuild, a modified project, or a changed design file appends its
+        own marker instead of replacing the path, so the user keeps their
+        place in the hierarchy while the state is pending.
         """
         text = self._selection_status()
         if self.elaborating is not None:
@@ -5119,6 +5114,8 @@ class TrenApp(App[None]):
                 f"  elaborating {self.elaborating}...",
                 style=STATUS_WARNING_STYLE,
             )
+        if self.design_modified:
+            text.append(PROJECT_MODIFIED_MARK, style=STATUS_WARNING_STYLE)
         if self.design_out_of_sync:
             text.append(DESIGN_CHANGED_MARK, style=STATUS_WARNING_STYLE)
         return text
