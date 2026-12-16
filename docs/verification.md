@@ -3,7 +3,7 @@
 How TREN is verified at every level, from pure logic to a real terminal, and
 what each layer does not catch.
 
-The two rules that shape everything here (AGENTS.md section 4):
+Two rules from `AGENTS.md` shape everything here:
 
 1. **Verify against the installed tool; never assert a flag, output format
    or package name from memory.** yosys/slang are the source of truth for
@@ -34,7 +34,7 @@ default shell, so neither path changes what a gate checks.
 
 ### Layer 1 - unit tests (`make test`)
 
-Pure Python plus `make -n` dry runs of the Makefile. 892 tests.
+Pure Python plus `make -n` dry runs of the Makefile.
 
 - **IR** (`tests/test_ir.py`): constructors, lossless JSON round-trip
   (`Design.read(p).to_json() == p`), fixture adapter.

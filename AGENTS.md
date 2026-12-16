@@ -182,6 +182,17 @@ The rules that matter here:
 - No slang, metaphor, irony, or backstory. Say what the change does.
 - Paragraphs of 6 sentences or less.
 
+### Documentation: keep it short
+
+Documentation states what a user or maintainer must do. It does not explain
+every detail that the program or the code already shows.
+
+- Document behavior, contracts, and required steps. Leave out internal steps,
+  output format trivia, and edge cases that a reader can see from the program.
+- State each fact in one place. Link to that place from other files.
+- Keep examples short. Show one use, not every option.
+- Delete a sentence when the change does not need it.
+
 ### Voice: write the README for a person
 
 `README.md` is the project's front page. Write it for a human who is deciding

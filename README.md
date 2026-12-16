@@ -41,13 +41,9 @@ Install the tools with your system package manager or build them from their
 source repositories. The Nix flake provides a development shell with the
 required versions.
 
-`A` and `F` use `fzf` to pick source files. `a` and `f` take typed paths
-instead. Without `fzf`, `A` and `F` open the typed input and say why. Inside
-the `a` or `f` input, `ctrl+f` opens the same picker and adds the selected
-files to the pending batch. The picker opens before the file walk ends, so
-matches appear while the tree is still being searched. Inside a git
-repository, press `ctrl+g` in the picker to list only the files that git
-tracks. Set `picker.git_mode = true` to start the picker in that mode.
+`A` and `F` use `fzf` to pick source files; `a` and `f` take typed paths.
+Without `fzf`, `A` and `F` open the typed input. `ctrl+f` in the input opens
+the picker, and `ctrl+g` toggles git mode inside a repository.
 
 For a local checkout, run the example from the repository root:
 
@@ -102,9 +98,8 @@ tren open path/to/project.xpr
 tren open path/to/manifest.json
 ```
 
-If a directory holds exactly one design file, `tren open` uses it. A design
-file can name a `root`; TREN then treats that directory as the session root,
-so the file can live outside the RTL tree.
+A directory with one design file uses that file. A design file can name a
+`root` directory for its relative paths.
 
 ### Start with no project
 
@@ -113,106 +108,42 @@ does `tren open` with no target. Without a terminal, both keep the scripted
 behaviour: bare `tren` prints the usage text, and `tren open` exits with
 status 2.
 
-The screen has two menus. The top menu holds the three ways to start a
-session, numbered 1 to 3. The bottom menu holds your recent sessions, newest
-first. Press `tab` or `shift+tab` to switch between them; the active menu has
-the brighter border. `j`/`k` and the arrow keys move inside the active menu
-only, and `enter` opens its highlighted row.
+The welcome screen has a start menu and a recent menu. Use `tab` and
+`shift+tab` to switch menus, `j`/`k` or the arrow keys to move, and `enter` to
+open a row. The start menu opens a design file or manifest, a single RTL
+file, or a Vivado project. Press `x` in the recent menu to forget an entry,
+and `escape` or `q` to quit. A failed load returns to the welcome screen.
 
-The recent menu follows the live session. Add source files with `a`, `A`, `f`,
-or `F`. A session with no design file or manifest keeps the new file list, so
-a reopen loads the same sources. A session with a JSON manifest writes the
-sources into it and keeps the row on it. A session with a `.tren.toml` design
-file leaves the file unchanged and marks the project modified in the top line.
-Press `w` to save the design file, or `W` to save it as another file; on a
-session that started from source files, the row then points at that design
-file. Each change replaces the row that
-opened the session, so a session never leaves a trail of stale rows. A path
-that no longer exists stays in the list with a `(missing)` marker, and `enter`
-does not open it. Press `x` in the recent menu to forget the highlighted
-entry; that never deletes a project file, a design file, a manifest, or a
-cache entry. The list lives in `$XDG_STATE_HOME/tren/recent.json`, or in
-`~/.local/state/tren/recent.json` when the variable is unset or not absolute.
+The recent menu follows the live session. A session with no design file or
+manifest keeps added sources. A JSON manifest receives added sources; a
+`.tren.toml` file stays unchanged and marks `project modified (w to save)`.
+Press `w` to save it or `W` for Save As. The list lives in
+`$XDG_STATE_HOME/tren/recent.json`, or `~/.local/state/tren/recent.json`.
 
-The three actions are:
+Use `-D NAME[=VALUE]` to define a macro and `-G NAME=VALUE` to override a
+top-level parameter. Both can be repeated. See the
+[command reference](docs/command_reference.md) for design files and options.
 
-- **Open a TREN design file or JSON manifest** asks for the path. A
-  `.tren.toml` design file reopens with its saved sources and settings.
-- **Open a single RTL file** asks for the file, then for the top module. An
-  empty top answer means `top`.
-- **Open a Vivado project** asks for a `.xpr` file or a project directory.
+Press `w` to save a session to its `.tren.toml` design file without a prompt,
+or `W` for Save As with a second confirmation on an existing file. TREN never
+overwrites an opened design file on a live change. See
+[advanced usage](docs/advanced_usage.md#save-the-design) for details.
 
-In a path prompt, `ctrl+f` opens an fzf picker with the matching files under
-the current directory: project files, RTL files, or design files and
-manifests. The picker opens before the file walk ends, so matches appear while
-the tree is still being searched. Type a directory by hand when the picker
-cannot see it.
+TREN reads plain Verilog and SystemVerilog. It uses yosys's slang frontend
+when `read_verilog` cannot parse the design. A module with no declaration
+becomes a black box with unknown port directions; `tren stub` prints the
+placeholder TREN inferred. For a Vivado project, TREN can resolve missing
+includes from `XILINX_VIVADO`. See
+[advanced usage](docs/advanced_usage.md) for these rules.
 
-A failed load returns to the welcome screen with a short message. A backend
-failure also shows the path of the error log. Quitting the explorer exits
-TREN; it does not return to the welcome screen.
-
-| Key | Effect |
-|---|---|
-| `tab` `shift+tab` | switch between the start menu and the recent menu |
-| `j` `k` or the arrow keys | move inside the active menu |
-| `enter` | open the highlighted row of the active menu |
-| `1` `2` `3` | start the action with that number |
-| `x` | forget the highlighted recent entry (recent menu only) |
-| `ctrl+f` | pick a path in a path prompt |
-| `escape` `q` | quit |
-
-Use `-D NAME[=VALUE]` to define a macro. Use `-G NAME=VALUE` to override a
-top-level parameter. Both options can be repeated. For design files and other
-options, see the [command reference](docs/command_reference.md).
-
-Press `w` in the explorer to save the open design to its `.tren.toml` design
-file without a prompt. A session with no design file asks for the path first.
-`W` is Save As: it always shows the path prompt, prefilled with the opened
-file, and overwrites an existing file only after a second `enter`. `tren open`
-reopens the written file, so a session that started from one source file keeps
-its sources, includes, macros and top module. TREN never overwrites an opened
-design file on its own. When a live change differs from the file - a new
-source, a resolved black box, or a new top module - the top line marks
-`project modified (w to save)` until you press `w`, which overwrites the
-opened file without a prompt.
-
-For a Vivado project, TREN also reads the RTL includes. It ignores comments
-and checks every preprocessor branch. If an include is not in the project and
-`XILINX_VIVADO` is set, TREN finds it in the Vivado install and passes its
-directory to slang. Without the variable it warns and continues. A guarded
-include does not warn, because its branch may be inactive.
-
-TREN reads plain Verilog and SystemVerilog. When a design uses something
-yosys's own parser cannot handle - a package, an assignment pattern, a
-streaming operator - TREN quietly switches to yosys's slang frontend, and the
-hierarchy, ports and traces look the same as before.
-
-Missing RTL is the normal case, so TREN never stops for it. When a module is
-instantiated but never declared, TREN builds a placeholder from the
-instantiation itself, tells you which modules it invented, and opens the
-design anyway. Everything around the missing block stays explorable; the
-placeholder's port directions are unknown, because guessing one would quietly
-drop a driver from a trace. `tren stub` prints exactly what TREN assumed, so
-you can check it, or use it as the starting point for a real declaration.
-
-When the backends fail, `tren open`, `tren elaborate`, and `tren stub` keep
-the terminal report short, but write the whole story to `tren_error.log` in
-the current directory: every line of tool output, the command that produced
-it, and the warnings from the import. The command they show you is quoted
-the way a shell wants it, so you can copy it straight back into the terminal.
-Pass `--error-log PATH` to put that file somewhere else.
-
-TREN also writes `tren.log` on every backend run, so you can see what it
-did behind a quiet terminal: the yosys and slang command lines, their full
-output, and the steps around them, from the import and the cache hit or miss
-down to the modules it had to invent. Lines carry origin tags such as
-`[TREN]` and `[YOSYS]`, and labels such as `[WARNING]` and `[ERROR]`. When
-the design has a black box, the log names it and says what is missing: the
-module declaration, the module body, or a body hidden by a `(* blackbox *)`
-attribute. The file is replaced on each run. `--nolog` turns it off,
-`--log PATH` writes it somewhere else, and `--enable-log-ts` adds inline
-timestamps.
+When the backends fail, TREN writes the full tool output, command, and
+warnings to `tren_error.log`, or to `--error-log PATH`. It prints a short
+failure message and the shell-quoted command to rerun. TREN also writes
+`tren.log` on every backend run. Lines carry origin tags such as `[TREN]` and
+`[YOSYS]`, and labels such as `[WARNING]` and `[ERROR]`. The file is replaced
+on each run; `--nolog` turns it off, `--log PATH` moves it, and
+`--enable-log-ts` adds inline timestamps. See
+[Run log](docs/command_reference.md#run-log).
 
 ### The screen
 
