@@ -271,36 +271,36 @@ class RecentStore:
         except FileNotFoundError:
             return []
         except (OSError, UnicodeError) as exc:
-            log.note(f"recent list not readable: {self.path}: {exc}")
+            log.warning(f"recent list not readable: {self.path}: {exc}")
             return []
         try:
             data = json.loads(text)
         except (json.JSONDecodeError, UnicodeError) as exc:
-            log.note(f"recent list is not valid JSON: {self.path}: {exc}")
+            log.warning(f"recent list is not valid JSON: {self.path}: {exc}")
             return []
         if not isinstance(data, dict):
-            log.note(f"recent list is not an object: {self.path}")
+            log.warning(f"recent list is not an object: {self.path}")
             return []
         version = data.get("version", SCHEMA_VERSION)
         if not isinstance(version, int) or isinstance(version, bool):
-            log.note(f"recent list has an invalid version: {self.path}")
+            log.warning(f"recent list has an invalid version: {self.path}")
             return []
         if version > SCHEMA_VERSION:
             self._newer_version = version
-            log.note(
+            log.warning(
                 f"recent list version {version} is newer than "
                 f"{SCHEMA_VERSION}: {self.path}"
             )
         raw = data.get("entries", [])
         if not isinstance(raw, list):
-            log.note(f"recent list has no entry array: {self.path}")
+            log.warning(f"recent list has no entry array: {self.path}")
             return []
         entries: list[RecentEntry] = []
         for item in raw:
             try:
                 entries.append(RecentEntry.from_json(item))
             except (TypeError, ValueError, OverflowError) as exc:
-                log.note(f"recent entry skipped: {self.path}: {exc}")
+                log.warning(f"recent entry skipped: {self.path}: {exc}")
         return _deduplicate(entries)[:MAX_ENTRIES]
 
     def save(self, entries: list[RecentEntry]) -> None:

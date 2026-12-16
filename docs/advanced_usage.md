@@ -556,7 +556,7 @@ declaration for each missing module, so the design elaborates. The file lands
 in the cache directory, next to the IR, and the run warns that it did this:
 
 ```text
-  warning: no declaration for 2 module(s); elaborated as inferred black boxes: vendor_ip, vendor_pos
+  [WARNING] no declaration for 2 module(s); elaborated as inferred black boxes: vendor_ip, vendor_pos
   stub: .cache/tren/<key>.stubs.sv
 ```
 

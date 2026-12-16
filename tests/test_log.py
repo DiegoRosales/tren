@@ -30,7 +30,7 @@ from tren.manifest import Manifest  # noqa: E402
 
 
 def _args(**values: object) -> Namespace:
-    parsed = {"log": None, "nolog": False}
+    parsed = {"log": None, "nolog": False, "enable_log_ts": False}
     parsed.update(values)
     return Namespace(**parsed)
 
@@ -62,7 +62,27 @@ class LoggerFormatTests(unittest.TestCase):
         self.assertIn("TREN log\n", text)
         self.assertIn("command: tren open rtl\n", text)
         self.assertIn(f"cwd: {Path(td)}\n", text)
-        self.assertIn("] cache hit: abc\n", text)
+        self.assertIn("\n[TREN] cache hit: abc\n", text)
+        note_line = next(
+            line for line in text.splitlines() if "cache hit" in line
+        )
+        self.assertFalse(note_line.startswith("[" + "20"))
+
+    def test_inline_timestamps_are_optional(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.Logger(path, timestamps=True)
+            logger.note("cache hit: abc")
+            logger.close()
+            text = path.read_text(encoding="utf-8")
+        note_line = next(
+            line for line in text.splitlines() if "cache hit" in line
+        )
+        self.assertRegex(
+            note_line,
+            r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\]]*\] "
+            r"\[TREN\] cache hit: abc$",
+        )
 
     def test_backend_keeps_the_quoted_command_and_the_output(self) -> None:
         cmd = ["yosys", "-Q", "-p", "read_verilog a.sv; proc"]
@@ -76,9 +96,67 @@ class LoggerFormatTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
         run_line = text.split("run: ", 1)[1].splitlines()[0]
         self.assertEqual(shlex.split(run_line), cmd)
-        self.assertIn("exit: 1\n", text)
-        self.assertIn("] stdout:\nout\n", text)
-        self.assertIn("] stderr:\nbad\n", text)
+        self.assertIn("[YOSYS] run: ", text)
+        self.assertIn("[YOSYS] exit: 1\n", text)
+        self.assertIn("[YOSYS] stdout:\n[YOSYS] | out\n", text)
+        self.assertIn("[YOSYS] stderr:\n[YOSYS] | bad\n", text)
+
+    def test_blank_lines_separate_backend_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.Logger(path)
+            logger.note("cache miss")
+            logger.backend(
+                ["slang-hier", "--params"],
+                cwd=td, returncode=0, stdout="a\n",
+            )
+            logger.backend(
+                ["yosys", "-Q"], cwd=td, returncode=0, stdout="b\n"
+            )
+            logger.note("opening the TUI")
+            logger.note("TUI closed")
+            logger.close()
+            text = path.read_text(encoding="utf-8")
+        self.assertIn(
+            "[TREN] cache miss\n"
+            "\n"
+            "[SLANG-HIER] run:",
+            text,
+        )
+        self.assertIn(
+            "[SLANG-HIER] | a\n"
+            "\n"
+            "[YOSYS] run:",
+            text,
+        )
+        self.assertIn(
+            "[YOSYS] | b\n"
+            "\n"
+            "[TREN] opening the TUI\n"
+            "[TREN] TUI closed\n",
+            text,
+        )
+
+    def test_backend_output_lines_carry_the_tool_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.Logger(path)
+            logger.backend(
+                ["/nix/store/abc/bin/slang-hier", "--params"],
+                cwd=td,
+                returncode=0,
+                stdout="node\n\nsecond\n",
+            )
+            logger.close()
+            text = path.read_text(encoding="utf-8")
+        self.assertIn("[SLANG-HIER] run: /nix/store/abc/bin/slang-hier", text)
+        self.assertIn(
+            "[SLANG-HIER] stdout:\n"
+            "[SLANG-HIER] | node\n"
+            "[SLANG-HIER] |\n"
+            "[SLANG-HIER] | second\n",
+            text,
+        )
 
     def test_empty_output_has_no_section(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -131,6 +209,24 @@ class ArgumentTests(unittest.TestCase):
                 self.assertIsNotNone(logger)
                 logger.close()
             self.assertTrue(path.is_file())
+
+    def test_enable_log_ts_turns_timestamps_on(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tren.log"
+            logger = log.from_args(
+                _args(log=path, enable_log_ts=True)
+            )
+            self.assertIsNotNone(logger)
+            assert logger is not None
+            logger.note("cache hit")
+            logger.close()
+            text = path.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if "cache hit" in line)
+        self.assertRegex(
+            line,
+            r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\]]*\] "
+            r"\[TREN\] cache hit$",
+        )
 
     def test_nolog_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -210,9 +306,9 @@ class RunWiringTests(unittest.TestCase):
             log.set_active(None)
             logger.close()
             text = path.read_text(encoding="utf-8")
-        self.assertIn("run: slang-hier --params", text)
-        self.assertIn("exit: 0\n", text)
-        self.assertIn("] stdout:\nnode\n", text)
+        self.assertIn("[SLANG-HIER] run: slang-hier --params", text)
+        self.assertIn("[SLANG-HIER] exit: 0\n", text)
+        self.assertIn("[SLANG-HIER] stdout:\n[SLANG-HIER] | node\n", text)
 
     def test_run_records_the_exit_code_of_a_rejected_design(self) -> None:
         proc = subprocess.CompletedProcess(
@@ -287,7 +383,7 @@ class RunWiringTests(unittest.TestCase):
                 logger.close()
             text = path.read_text(encoding="utf-8")
         self.assertIn(
-            "black box: top.u_ram (ram_model), no module declaration, "
+            "[TREN] [BLACKBOX] top.u_ram (ram_model), no module declaration, "
             "1 port from the instantiation",
             text,
         )
@@ -305,7 +401,8 @@ class RunWiringTests(unittest.TestCase):
                 code = main([str(Path(td) / "absent.json"), "--log", str(path)])
             text = path.read_text(encoding="utf-8")
         self.assertEqual(code, 2)
-        self.assertIn("error:", text)
+        self.assertIn("[TREN] [ERROR] ", text)
+        self.assertNotIn(" error:", text.lower())
         self.assertIn("absent.json", text)
 
     def test_note_without_an_open_log_does_nothing(self) -> None:

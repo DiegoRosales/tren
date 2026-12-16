@@ -1265,7 +1265,7 @@ def elaborate(
         ast = json.loads(Path(ast_path).read_text())
         stubs = infer_stubs(ast, root)
         if stubs:
-            log.note(f"inferred black boxes: {', '.join(sorted(stubs))}")
+            log.note(f"[BLACKBOX] inferred: {', '.join(sorted(stubs))}")
         netlist_path = str(Path(td) / "netlist.json")
         used = run_yosys(
             manifest,
@@ -1339,7 +1339,10 @@ def error_log_text(
     )
     if warnings:
         lines.extend(["", "warnings:"])
-        lines.extend(f"  {warning}" for warning in warnings)
+        for warning in warnings:
+            parts = warning.splitlines() or [""]
+            lines.append(f"  [WARNING] {parts[0]}")
+            lines.extend(f"  {part}" for part in parts[1:])
     stderr = (exc.stderr or "").rstrip("\n")
     stdout = (exc.stdout or "").rstrip("\n")
     lines.extend(["", "stderr:", stderr or "(no output)"])
@@ -1380,7 +1383,7 @@ def report_failure(
 ) -> Path | None:
     """Print the trimmed failure and write the full log. Return the log path."""
     print(tool_failure_message(exc), file=sys.stderr)
-    log.note(f"failure: exit {exc.returncode}")
+    log.error(f"failure: exit {exc.returncode}")
     log_path = write_error_log(
         exc,
         root=root,
@@ -1389,7 +1392,7 @@ def report_failure(
         command=log.cli_command(prog, argv),
     )
     if log_path is None:
-        print("  warning: could not write the error log", file=sys.stderr)
+        log.print_warning("could not write the error log")
     else:
         print(f"full log: {log_path}", file=sys.stderr)
     return log_path
@@ -1440,7 +1443,7 @@ def blackbox_summary(design: Design) -> list[str]:
             reason = "no module body"
             ports = f"{count_text} declared"
         lines.append(
-            f"  black box: {scope.name} ({scope.module or '?'}), "
+            f"[BLACKBOX] {scope.name} ({scope.module or '?'}), "
             f"{reason}, {ports}"
         )
     return lines
@@ -1458,8 +1461,8 @@ def _report_warnings(warnings: Sequence[str]) -> None:
 
 
 def _warn(message: str) -> None:
-    print(f"  warning: {message}", file=sys.stderr)
-    log.note(f"warning: {message}")
+    log.print_warning(message)
+    log.warning(message)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1512,7 +1515,7 @@ def _elaborate(args: argparse.Namespace, argv: list[str] | None) -> int:
         settings = load_config().config
     except ConfigError as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
     cache = args.cache if args.cache is not None else Path(settings.cache_dir)
 
@@ -1521,7 +1524,7 @@ def _elaborate(args: argparse.Namespace, argv: list[str] | None) -> int:
         manifest = load_manifest(args.manifest, root=args.root)
     except (OSError, ValueError) as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
     log.note(f"manifest: {args.manifest}")
     duplicate_params = manifest.duplicate_params()
@@ -1566,7 +1569,7 @@ def _elaborate(args: argparse.Namespace, argv: list[str] | None) -> int:
         # why.
         _report_warnings(warnings)
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
 
     _report_warnings(warnings)

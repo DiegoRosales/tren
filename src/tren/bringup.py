@@ -320,8 +320,8 @@ def run_tui(
 
 def _print_warnings(warnings: list[str]) -> None:
     for warning in warnings:
-        print(f"  warning: {warning}", file=sys.stderr)
-        log.note(f"warning: {warning}")
+        log.print_warning(warning)
+        log.warning(warning)
 
 
 def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
@@ -433,7 +433,7 @@ def record_open(request: LaunchRequest) -> None:
     try:
         RecentStore().add(request.to_entry(time.time()))
     except OSError as exc:
-        log.note(f"recent list not updated: {exc}")
+        log.warning(f"recent list not updated: {exc}")
 
 
 def _request_from_args(
@@ -549,7 +549,7 @@ def _open(
         settings = load_config().config
     except ConfigError as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
     cache = (
         args.cache
@@ -578,7 +578,7 @@ def _open(
     except (OSError, ValueError) as exc:
         _print_warnings(warnings)
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
 
     _enter_design_root(design_root)
@@ -599,7 +599,7 @@ def _welcome(
         settings = load_config().config
     except ConfigError as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
     cache = (
         args.cache
@@ -642,13 +642,13 @@ def _welcome(
                 path=args.error_log,
                 command=log.cli_command(prog, argv),
             )
-            log.note(f"welcome: open failed: {error}")
+            log.error(f"welcome: open failed: {error}")
             continue
         except (OSError, ValueError) as exc:
             _print_warnings(warnings)
             error = str(exc)
             error_log = None
-            log.note(f"welcome: open failed: {exc}")
+            log.error(f"welcome: open failed: {exc}")
             continue
         _enter_design_root(design_root)
         record_open(request)

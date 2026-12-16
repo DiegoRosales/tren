@@ -206,11 +206,13 @@ Pass `--error-log PATH` to put that file somewhere else.
 TREN also writes `tren.log` on every backend run, so you can see what it
 did behind a quiet terminal: the yosys and slang command lines, their full
 output, and the steps around them, from the import and the cache hit or miss
-down to the modules it had to invent. When the design has a black box, the
-log names it and says what is missing: the module declaration, the module
-body, or a body hidden by a `(* blackbox *)` attribute. The file is replaced
-on each run. `--nolog` turns it off, and `--log PATH` writes it somewhere
-else.
+down to the modules it had to invent. Lines carry origin tags such as
+`[TREN]` and `[YOSYS]`, and labels such as `[WARNING]` and `[ERROR]`. When
+the design has a black box, the log names it and says what is missing: the
+module declaration, the module body, or a body hidden by a `(* blackbox *)`
+attribute. The file is replaced on each run. `--nolog` turns it off,
+`--log PATH` writes it somewhere else, and `--enable-log-ts` adds inline
+timestamps.
 
 ### The screen
 

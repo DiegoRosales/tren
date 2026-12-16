@@ -1753,7 +1753,7 @@ class TrenApp(App[None]):
         finally:
             self._refresh_status()
         if not committed:
-            log.note(f"live elaborate: {manifest.name} candidate not applied")
+            log.warning(f"live elaborate: {manifest.name} candidate not applied")
             return
         self._publish_warnings(warnings)
         self._record_recent()
@@ -1773,7 +1773,7 @@ class TrenApp(App[None]):
         try:
             self.recent_store.update(self.recent_key, entry)
         except OSError as exc:
-            log.note(f"recent list not updated: {exc}")
+            log.warning(f"recent list not updated: {exc}")
             return
         self.recent_key = entry.key
 
@@ -1795,7 +1795,7 @@ class TrenApp(App[None]):
         """Report a backend failure; the live design and manifest stay."""
         self.elaborating = None
         self.last_error = tool_failure_message(exc)
-        log.note(f"live elaborate failed: exit {exc.returncode}")
+        log.error(f"live elaborate failed: exit {exc.returncode}")
         root = self.root if self.project is None else self.project.root
         path = write_error_log(
             exc, root=root, warnings=warnings, path=self.error_log
@@ -1815,9 +1815,9 @@ class TrenApp(App[None]):
         """Report a non-backend failure (a missing backend, a bad manifest)."""
         self.elaborating = None
         self.last_error = f"{type(exc).__name__}: {exc}"
-        log.note(f"live elaborate failed: {self.last_error}")
+        log.error(f"live elaborate failed: {self.last_error}")
         for warning in warnings:
-            log.note(f"warning: {warning}")
+            log.warning(warning)
         self.notify(
             f"elaboration failed: {exc}",
             title="elaboration failed",
@@ -4273,7 +4273,7 @@ class TrenApp(App[None]):
                 timeout=8,
                 markup=False,
             )
-            log.note(f"design file write failed: {path}: {exc}")
+            log.error(f"design file write failed: {path}: {exc}")
             return
         self.project = replace(project, design_path=written)
         self._design_baseline = project.manifest
@@ -4680,7 +4680,7 @@ class TrenApp(App[None]):
                 timeout=8,
                 markup=False,
             )
-            log.note(
+            log.error(
                 f"manifest write failed: {project.manifest_path}: {exc}"
             )
         else:

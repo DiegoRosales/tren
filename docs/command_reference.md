@@ -24,8 +24,8 @@ with an error, and `tren open rtl` opens the design.
 
 Run `tren` with no command. TREN opens the welcome screen only when standard
 input and standard output are both terminals. Without a terminal, `tren`
-prints the usage text and exits 0. A leading `--log PATH` or `--nolog` applies
-to the welcome screen and to the session it opens.
+prints the usage text and exits 0. A leading `--log PATH`, `--nolog`, or
+`--enable-log-ts` applies to the welcome screen and to the session it opens.
 
 The same rule applies to `tren open` with no target and no `-f`/`--file`. A
 terminal opens the welcome screen. Without a terminal, the command stops with
@@ -114,7 +114,8 @@ keys.
 ```text
 tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                    [--root DIR] [--cache DIR] [--refresh] [--out PATH]
-                   [--error-log PATH] [--log PATH | --nolog] [--name NAME]
+                   [--error-log PATH] [--log PATH | --nolog]
+                   [--enable-log-ts] [--name NAME]
                    [--top TOP] [--format auto|f|vivado]
 ```
 
@@ -147,6 +148,7 @@ with an error. Both errors ask for one explicit target.
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
 | `--log PATH` | `tren.log` | Write the run log here. The log holds the backend commands, their full output, and the steps TREN took. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
+| `--enable-log-ts` | off | Prefix each run log line with a timestamp. |
 | `--name NAME` | target name, or the Vivado project name | Design name in the manifest. |
 | `--top TOP` | `top`, or the Vivado `TopModule` | Top module. |
 | `--format FORMAT` | `auto` | Importer: `auto`, `f`, or `vivado`. It does not apply with `-f`. |
@@ -238,7 +240,7 @@ The plain importer has these target rules:
 ```text
 tren elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
                            [--error-log PATH] [--log PATH | --nolog]
-                           [--frontend auto|verilog|slang]
+                           [--enable-log-ts] [--frontend auto|verilog|slang]
 ```
 
 `<manifest>` is a JSON manifest or a `.tren.toml` design file.
@@ -251,6 +253,7 @@ tren elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
 | `--log PATH` | `tren.log` | Write the run log here. The log holds the backend commands, their full output, and the steps TREN took. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
+| `--enable-log-ts` | off | Prefix each run log line with a timestamp. |
 | `--frontend` | the manifest's `frontend` | yosys frontend for the netlist pass. `auto` runs `read_verilog`, then `read_slang` when the design uses a construct `read_verilog` cannot parse. `verilog` and `slang` never fall back. |
 
 The command runs yosys, `slang-hier`, and `slang --ast-json`, then prints the
@@ -262,7 +265,7 @@ the intermediate steps.
 
 ```text
 tren stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
-                      [--log PATH | --nolog]
+                      [--log PATH | --nolog] [--enable-log-ts]
 ```
 
 `<manifest>` is a JSON manifest or a `.tren.toml` design file.
@@ -274,6 +277,7 @@ tren stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
 | `--error-log PATH` | `tren_error.log` | On a backend failure, write the full stdout and stderr, the backend command, the TREN command, and the warnings to this file. |
 | `--log PATH` | `tren.log` | Write the run log here. The log holds the backend commands, their full output, and the steps TREN took. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
+| `--enable-log-ts` | off | Prefix each run log line with a timestamp. |
 
 The command reads the instantiations of modules that the source set does not
 declare, and writes one body-less `(* blackbox *)` module per missing module.
@@ -334,13 +338,18 @@ current directory. The file holds one run:
 - one block per backend process: the shell-quoted command, the working
   directory, the exit code, and the full stdout and stderr.
 
-The log is per run: each run replaces the file. Use `--log PATH` to
-write it elsewhere, or `--nolog` to write no log. Both options work before
-or after the command (`tren --nolog open ...` and `tren open --nolog ...`).
-A log that cannot be written prints a warning and leaves the run unlogged;
-it never stops the elaboration. Backend output can be large on a real
-design, so the log is the place to look when the terminal report is not
-enough.
+Lines carry origin tags: `[TREN]` for TREN steps and the tool name in
+uppercase for backend output (`[YOSYS]`, `[SLANG]`, `[SLANG-HIER]`). Notable
+entries also carry `[WARNING]`, `[ERROR]`, or `[BLACKBOX]`.
+
+Inline timestamps are off by default. Use `--enable-log-ts` to put a
+timestamp at the start of each line. The log is per run: each run replaces
+the file. Use `--log PATH` to write it elsewhere, or `--nolog` to write no
+log. The log options work before or after the command (`tren --nolog open
+...` and `tren open --nolog ...`). A log that cannot be written prints a
+warning and leaves the run unlogged; it never stops the elaboration. Backend
+output can be large on a real design, so the log is the place to look when
+the terminal report is not enough.
 
 ## Environment variables
 

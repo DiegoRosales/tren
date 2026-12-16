@@ -110,7 +110,7 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "warning: slang not found on PATH",
+                "[WARNING] slang not found on PATH",
                 "slang: not found [MISSING]",
             ],
         )
@@ -234,8 +234,8 @@ class VersionTests(unittest.TestCase):
                 code = cli.main(["--version-debug"])
         text = out.getvalue()
         self.assertEqual(code, 0)
-        self.assertIn("warning: yosys not found on PATH", text)
-        self.assertIn("warning: slang not found on PATH", text)
+        self.assertIn("[WARNING] yosys not found on PATH", text)
+        self.assertIn("[WARNING] slang not found on PATH", text)
         self.assertIn("yosys: not found [MISSING]", text)
         self.assertIn("slang: not found [MISSING]", text)
         self.assertIn(
@@ -243,7 +243,7 @@ class VersionTests(unittest.TestCase):
             "[MISSING]",
             text,
         )
-        self.assertNotIn("warning: git", text)
+        self.assertNotIn("[WARNING] git", text)
 
     def test_version_debug_warns_about_shader_slang(self) -> None:
         out = io.StringIO()
@@ -268,7 +268,7 @@ class VersionTests(unittest.TestCase):
                 code = cli.main(["--version-debug"])
         text = out.getvalue()
         self.assertEqual(code, 0)
-        self.assertIn(f"warning: {warning}", text)
+        self.assertIn(f"[WARNING] {warning}", text)
         self.assertIn(
             "slang: not SystemVerilog slang "
             "(/nix/store/x-shader-slang/bin/slang) [MISSING]",

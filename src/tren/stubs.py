@@ -382,7 +382,7 @@ def _stub(args: Any, argv: list[str] | None) -> int:
         manifest = load_manifest(args.manifest, root=args.root)
     except (OSError, ValueError) as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
     log.note(f"manifest: {args.manifest}")
 
@@ -390,8 +390,8 @@ def _stub(args: Any, argv: list[str] | None) -> int:
 
     warning = slang_warning()
     if warning is not None:
-        print(f"  warning: {warning}", file=sys.stderr)
-        log.note(f"warning: {warning}")
+        log.print_warning(warning)
+        log.warning(warning)
 
     try:
         with tempfile.TemporaryDirectory(prefix="tren-stub-") as td:
@@ -409,7 +409,7 @@ def _stub(args: Any, argv: list[str] | None) -> int:
         return 1
     except OSError as exc:
         print(f"tren: {exc}", file=sys.stderr)
-        log.note(f"error: {exc}")
+        log.error(str(exc))
         return 2
 
     stubs = infer(ast, args.root)
@@ -420,7 +420,7 @@ def _stub(args: Any, argv: list[str] | None) -> int:
         )
         log.note("no inferred black boxes")
         return 0
-    log.note(f"inferred black boxes: {', '.join(sorted(stubs))}")
+    log.note(f"[BLACKBOX] inferred: {', '.join(sorted(stubs))}")
     text = render(stubs, source=manifest.name)
     if args.out is None:
         sys.stdout.write(text)
@@ -431,7 +431,11 @@ def _stub(args: Any, argv: list[str] | None) -> int:
         log.note(f"stub file: {args.out}")
     warning = summary(stubs)
     if warning:
-        for line in warning.splitlines():
-            print(f"  {line}", file=sys.stderr)
-            log.note(line)
+        lines = warning.splitlines()
+        if lines:
+            log.print_warning(lines[0])
+            log.warning(lines[0])
+            for line in lines[1:]:
+                print(f"  {line}", file=sys.stderr)
+                log.note(line)
     return 0

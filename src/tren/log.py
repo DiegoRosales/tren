@@ -5,8 +5,11 @@ TREN builds the IR with yosys and slang and says little on the terminal.
 ``tren.log`` in the current directory, so a slow or surprising elaboration
 can be read back after the TUI is gone.
 
-``--log PATH`` writes the log elsewhere. ``--nolog`` writes no log. Each run
-replaces the file: one run, one trace.
+``--log PATH`` writes the log elsewhere. ``--nolog`` writes no log.
+``--enable-log-ts`` adds an inline timestamp to each line. Each run replaces
+the file: one run, one trace. Every line carries its origin tag: ``[TREN]``
+for TREN steps, and ``[YOSYS]``, ``[SLANG]`` or ``[SLANG-HIER]`` for backend
+output.
 """
 
 from __future__ import annotations
@@ -38,6 +41,19 @@ def _stamp() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _tool_tag(cmd: object) -> str:
+    """The uppercase origin tag for one backend command."""
+    if isinstance(cmd, (list, tuple)):
+        parts = [str(part) for part in cmd]
+    else:
+        try:
+            parts = shlex.split(str(cmd))
+        except ValueError:
+            parts = [str(cmd)]
+    name = Path(parts[0]).name.upper() if parts else ""
+    return f"[{name or 'BACKEND'}]"
+
+
 class Logger:
     """One open ``tren.log``, written by one command."""
 
@@ -47,8 +63,12 @@ class Logger:
         *,
         command: str = "",
         cwd: str | Path | None = None,
+        timestamps: bool = False,
     ) -> None:
         self.path = Path(path)
+        self.timestamps = timestamps
+        self._wrote_entry = False
+        self._after_backend = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # A file name can hold bytes that are not valid UTF-8, which Python
         # exposes as surrogates. Escape those instead of failing the run.
@@ -65,7 +85,11 @@ class Logger:
 
     def note(self, message: str) -> None:
         """One step of the run."""
-        self._write(f"[{_stamp()}] {message}\n")
+        if self._after_backend:
+            self._write("\n")
+        self._line("[TREN]", message)
+        self._wrote_entry = True
+        self._after_backend = False
 
     def backend(
         self,
@@ -77,13 +101,19 @@ class Logger:
         stderr: str = "",
     ) -> None:
         """One backend process: its command, exit code and output."""
-        self._write(f"[{_stamp()}] run: {command_text(cmd)}\n")
-        self._write(f"[{_stamp()}] cwd: {Path(cwd).resolve()}\n")
-        self._write(f"[{_stamp()}] exit: {returncode}\n")
+        if self._wrote_entry:
+            self._write("\n")
+        tag = _tool_tag(cmd)
+        self._line(tag, f"run: {command_text(cmd)}")
+        self._line(tag, f"cwd: {Path(cwd).resolve()}")
+        self._line(tag, f"exit: {returncode}")
         for label, text in (("stdout", stdout), ("stderr", stderr)):
             if text:
-                self._write(f"[{_stamp()}] {label}:\n")
-                self._write(text if text.endswith("\n") else text + "\n")
+                self._line(tag, f"{label}:")
+                for line in text.splitlines():
+                    self._line(tag, f"| {line}" if line else "|")
+        self._wrote_entry = True
+        self._after_backend = True
 
     def close(self) -> None:
         """Flush and close the file; safe to call twice."""
@@ -94,6 +124,10 @@ class Logger:
         except OSError:
             pass
         self._file = None
+
+    def _line(self, tag: str, message: str) -> None:
+        stamp = f"[{_stamp()}] " if self.timestamps else ""
+        self._write(f"{stamp}{tag} {message}\n")
 
     def _write(self, text: str) -> None:
         # A full disk must not stop an elaboration that would otherwise work.
@@ -109,7 +143,7 @@ class Logger:
                 failed.close()
             except OSError:
                 pass
-            print(f"  warning: the log stopped: {exc}", file=sys.stderr)
+            print_warning(f"the log stopped: {exc}")
 
 
 # The backend wrappers run far below the CLI, so the open log travels as the
@@ -130,6 +164,11 @@ def set_active(logger: Logger | None) -> Logger | None:
     return previous
 
 
+def print_warning(message: str) -> None:
+    """Print one warning to stderr in the run-log tag style."""
+    print(f"  [WARNING] {message}", file=sys.stderr)
+
+
 def note(message: str) -> None:
     """Write one step to the open log, if there is one."""
     logger = _ACTIVE
@@ -137,8 +176,18 @@ def note(message: str) -> None:
         logger.note(message)
 
 
+def warning(message: str) -> None:
+    """Write one tagged warning to the open log, if there is one."""
+    note(f"[WARNING] {message}")
+
+
+def error(message: str) -> None:
+    """Write one tagged error to the open log, if there is one."""
+    note(f"[ERROR] {message}")
+
+
 def add_arguments(parser: Any) -> None:
-    """Add ``--log PATH`` and ``--nolog`` to a command parser."""
+    """Add ``--log PATH``, ``--nolog`` and ``--enable-log-ts``."""
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         "--log", type=Path, default=None, metavar="PATH",
@@ -146,6 +195,10 @@ def add_arguments(parser: Any) -> None:
     )
     group.add_argument(
         "--nolog", action="store_true", help="write no run log",
+    )
+    parser.add_argument(
+        "--enable-log-ts", action="store_true",
+        help="prefix each run log line with a timestamp",
     )
 
 
@@ -169,7 +222,8 @@ def from_args(
             path,
             command=command,
             cwd=Path.cwd() if cwd is None else cwd,
+            timestamps=bool(getattr(args, "enable_log_ts", False)),
         )
     except OSError as exc:
-        print(f"  warning: cannot write the log {path}: {exc}", file=sys.stderr)
+        print_warning(f"cannot write the log {path}: {exc}")
         return None

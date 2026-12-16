@@ -707,11 +707,11 @@ class BlackboxSummaryTests(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "  black box: top.u_ram (ram_model), no module declaration, "
+                "[BLACKBOX] top.u_ram (ram_model), no module declaration, "
                 "2 ports from the instantiation",
-                "  black box: top.u_sram (sram_stub), no module body, "
+                "[BLACKBOX] top.u_sram (sram_stub), no module body, "
                 "1 port declared",
-                "  black box: top.u_ip (vendor_ip), module body unavailable, "
+                "[BLACKBOX] top.u_ip (vendor_ip), module body unavailable, "
                 "marked (* blackbox *), 1 port declared",
             ],
         )
@@ -1180,7 +1180,7 @@ class DemoAcceptanceTests(unittest.TestCase):
                 logger.close()
             text = path.read_text(encoding="utf-8")
         self.assertIn(
-            "black box: top.u_core.u_sram (sram_stub), no module body, "
+            "[BLACKBOX] top.u_core.u_sram (sram_stub), no module body, "
             "4 ports declared",
             text,
         )
@@ -1208,7 +1208,7 @@ class DemoAcceptanceTests(unittest.TestCase):
         self.assertEqual(
             blackbox_summary(design),
             [
-                "  black box: top.u_marked (marked), "
+                "[BLACKBOX] top.u_marked (marked), "
                 "module body unavailable, marked (* blackbox *), "
                 "2 ports declared"
             ],

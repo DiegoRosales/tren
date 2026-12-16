@@ -466,6 +466,12 @@ class SubcommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         run.assert_called_once_with(["--log=run.log", "m.json"])
 
+    def test_leading_log_timestamp_option_reaches_the_command(self) -> None:
+        with mock.patch("tren.elaborate.main", return_value=0) as run:
+            code = cli.main(["--enable-log-ts", "elaborate", "m.json"])
+        self.assertEqual(code, 0)
+        run.assert_called_once_with(["--enable-log-ts", "m.json"])
+
     def test_leading_log_without_a_path_is_rejected(self) -> None:
         err = io.StringIO()
         with mock.patch("tren.bringup.main", return_value=0) as run, redirect_stderr(

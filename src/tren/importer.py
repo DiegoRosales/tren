@@ -42,6 +42,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
+from . import log
 from .designfile import (
     is_design_file,
     is_project_config_name,
@@ -668,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest.write(out)
     except (OSError, ValueError) as exc:
         for warning in warnings:
-            print(f"  warning: {warning}", file=sys.stderr)
+            log.print_warning(warning)
         print(f"tren import: {exc}", file=sys.stderr)
         return 2
 
@@ -686,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
     for flag in manifest.slang_flags:
         print(f"  slang {flag}")
     for w in warnings:
-        print(f"  warning: {w}", file=sys.stderr)
+        log.print_warning(w)
     return 0
 
 

@@ -8,19 +8,19 @@ Commands:
                 directory of sources, or an explicit -f list (tren.importer)
     elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
                 [--error-log PATH] [--frontend auto|verilog|slang]
-                [--log PATH | --nolog]
+                [--log PATH | --nolog] [--enable-log-ts]
                 elaborate a manifest (JSON or .tren.toml) into the TREN IR
                 (tren.elaborate)
     open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
-                [--error-log PATH] [--log PATH | --nolog]
+                [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
                 import the target (or the -f list) unless it is a manifest
                 or a design file, elaborate it and open the TUI (tren.bringup)
     config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template (tren.config)
     stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
-                [--log PATH | --nolog]
+                [--log PATH | --nolog] [--enable-log-ts]
                 write the black-box declarations inferred for a manifest
                 (JSON or .tren.toml) whose source set does not declare a
                 module (tren.stubs)
@@ -35,6 +35,9 @@ Options:
     --log PATH  run log for open, elaborate and stub (default: tren.log);
                 also accepted after the command
     --nolog     write no run log; also accepted after the command
+    --enable-log-ts
+                prefix each run log line with a timestamp; also accepted
+                after the command
 
 Debug flags:
 
@@ -132,7 +135,7 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
     path = shutil.which(name)
     if path is None:
         return [
-            f"warning: {name} not found on PATH",
+            f"[WARNING] {name} not found on PATH",
             f"{name}: not found [MISSING]",
         ]
     try:
@@ -144,7 +147,7 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
         )
     except OSError as exc:
         return [
-            f"warning: {name} could not run: {exc}",
+            f"[WARNING] {name} could not run: {exc}",
             f"{name}: unknown ({path}) [MISSING]",
         ]
     output = (result.stdout or "").strip() or (result.stderr or "").strip()
@@ -157,7 +160,7 @@ def _tool_lines(name: str, version_flag: str) -> list[str]:
             version = version[len("version ") :].strip()
     if not version:
         return [
-            f"warning: {name} at {path} did not report a version",
+            f"[WARNING] {name} at {path} did not report a version",
             f"{name}: unknown ({path}) [MISSING]",
         ]
     return [f"{name}: {version} ({path}) [OK]"]
@@ -169,7 +172,7 @@ def _slang_lines() -> list[str]:
     warning = slang_warning(path)
     if warning is not None:
         return [
-            f"warning: {warning}",
+            f"[WARNING] {warning}",
             f"slang: not SystemVerilog slang ({path}) [MISSING]",
         ]
     return _tool_lines("slang", "--version")
@@ -267,6 +270,9 @@ options:
   --log PATH    run log for open, elaborate and stub (default: tren.log);
                 also accepted after the command
   --nolog       write no run log; also accepted after the command
+  --enable-log-ts
+                prefix each run log line with a timestamp; also accepted
+                after the command
 
 commands:
   import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
@@ -274,18 +280,18 @@ commands:
                 emit a design manifest for a .f filelist, a .sv file, a
                 directory of sources, or an explicit -f list
   elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
-                [--error-log PATH] [--log PATH | --nolog]
+                [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
                 elaborate a manifest (JSON or .tren.toml) into the TREN IR
   open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
-                [--error-log PATH] [--log PATH | --nolog]
+                [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
                 import the target (or the -f list) unless it is a manifest
                 or a design file, elaborate it and open the TUI
   config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template
   stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
-                [--log PATH | --nolog]
+                [--log PATH | --nolog] [--enable-log-ts]
                 write the black-box declarations inferred for a manifest
                 (JSON or .tren.toml) whose source set does not declare a
                 module
@@ -302,7 +308,7 @@ Run 'tren open --help' for the full option list.
 
 
 def _leading_log_options(argv: list[str]) -> tuple[list[str], list[str]]:
-    """Split a leading ``--log``/``--nolog`` from argv.
+    """Split leading ``--log``/``--nolog``/``--enable-log-ts`` from argv.
 
     The commands parse the same options after the command name. Accepting
     them before it too lets ``tren --nolog open ...`` work, because the run
@@ -312,7 +318,7 @@ def _leading_log_options(argv: list[str]) -> tuple[list[str], list[str]]:
     index = 0
     while index < len(argv):
         token = argv[index]
-        if token == "--nolog":
+        if token in ("--nolog", "--enable-log-ts"):
             options.append(token)
             index += 1
         elif token.startswith("--log="):
