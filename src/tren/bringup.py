@@ -1,18 +1,18 @@
 """One-command bringup: target -> manifest -> IR -> TUI.
 
 ``tren open <target>`` takes a source tree to the explorer in one step. The
-target is either a manifest (a JSON manifest or a ``.tren.toml`` design file)
-or anything an importer accepts (``.f`` filelist, ``.sv``/``.v`` file, source
-directory, Vivado ``.xpr``). A repeated ``-f``/``--file`` option lists the
-sources instead of a target. A source target is imported in memory; the
-manifest is written only when ``--out`` is given. The elaborator then runs
-in-process and the TUI opens the result.
+target is either a ``.tren.toml`` design file or anything an importer accepts
+(``.f`` filelist, ``.sv``/``.v`` file, source directory, Vivado ``.xpr``). A
+repeated ``-f``/``--file`` option lists the sources instead of a target. A
+source target is imported in memory; a design file is written only when
+``--out`` is given. The elaborator then runs in-process and the TUI opens the
+result.
 
 With no target and no ``-f`` option, a terminal opens the welcome screen
 (``tren.welcome``) instead. Its selection returns to the same load path.
 
 The two subcommands stay available for scripted, non-interactive use:
-``tren import`` writes a manifest and ``tren elaborate`` builds only the IR.
+``tren import`` writes a design file and ``tren elaborate`` builds only the IR.
 """
 
 from __future__ import annotations
@@ -28,7 +28,9 @@ from pathlib import Path
 from . import log
 from .config import Config, ConfigError, load_config
 from .designfile import (
+    DEFAULT_DESIGN_NAME,
     DESIGN_SUFFIX,
+    check_design_file_target,
     design_file_root,
     is_design_file,
     is_project_config_name,
@@ -52,20 +54,25 @@ from .welcome import LaunchRequest, WelcomeApp, can_run_tui
 
 
 def is_manifest_target(target: str | Path) -> bool:
-    """A manifest target is an existing JSON manifest or a design file.
+    """A manifest target is a ``.tren.toml`` design file.
 
-    All other targets are imported.
+    All other targets are imported. A ``.json`` target is rejected by the
+    load path.
     """
-    target = Path(target)
-    return is_design_file(target) or (
-        target.is_file() and target.suffix == ".json"
-    )
+    return is_design_file(target)
 
 
 def _manifest_out_path(out: str | Path) -> Path:
-    """Resolve ``--out``; an existing directory receives ``manifest.json``."""
+    """Resolve ``--out``; a directory receives ``design.tren.toml``.
+
+    A path with no suffix gets ``.tren.toml`` appended.
+    """
     path = Path(out).resolve()
-    return path / "manifest.json" if path.is_dir() else path
+    if path.is_dir():
+        return path / DEFAULT_DESIGN_NAME
+    if not path.suffix:
+        return Path(str(path) + DESIGN_SUFFIX)
+    return path
 
 
 def _resolved_path(path: str | Path | None) -> Path | None:
@@ -78,21 +85,13 @@ def _resolved_path(path: str | Path | None) -> Path | None:
 
 
 def _write_manifest_file(manifest: Manifest, path: Path, root: Path) -> None:
-    """Write a design file for a ``.tren.toml`` name, else a JSON manifest.
+    """Write ``manifest`` as a ``.tren.toml`` design file.
 
-    The bare ``.tren.toml`` name raises ValueError: it is the project
-    configuration file, not a design file.
+    The bare ``.tren.toml`` name is the project configuration file. A
+    ``.json`` name is rejected as a JSON manifest.
     """
-    if is_project_config_name(path):
-        raise ValueError(
-            f"{path}: {DESIGN_SUFFIX} is the project configuration file, "
-            "not a design file; add a name before the suffix"
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if is_design_file(path):
-        write_design_file(manifest, path, root)
-    else:
-        manifest.write(path)
+    check_design_file_target(path)
+    write_design_file(manifest, path, root)
 
 
 def opened_design_file(target: str | Path | None) -> Path | None:
@@ -100,9 +99,9 @@ def opened_design_file(target: str | Path | None) -> Path | None:
 
     A ``.tren.toml`` target names its design file when the file exists. A
     directory that holds exactly one design file names that file. A ``.f``
-    filelist, a source file, a JSON manifest, and a directory with no design
-    file or more than one design file name none. A directory with an `.xpr`
-    names none: the Vivado importer opens that project instead. The result
+    filelist, a source file, and a directory with no design file or more than
+    one design file name none. A directory with an `.xpr` names none: the
+    Vivado importer opens that project instead. The result
     is absolute: the TUI resolves a relative input against the session root,
     which can differ from the invocation directory.
     """
@@ -193,8 +192,8 @@ def load_target(
     replaces ``target``; give one or the other. ``root`` is the anchor for
     stored paths and tool invocation (default: current directory); it also
     anchors the paths of a ``.tren.toml`` design file. ``out`` writes the
-    imported manifest, or a design file when its name ends with
-    ``.tren.toml``; without it the manifest stays in memory.
+    imported design to a ``.tren.toml`` file; without it the design stays in
+    memory.
     ``defines`` and ``params`` are preprocessor defines and top-level
     parameter overrides. Importer warnings go to ``warnings_out`` when
     given, so the caller can show them before the TUI takes the screen.
@@ -220,6 +219,11 @@ def load_target(
         if target is None:
             raise ValueError("a target or at least one -f/--file is required")
         target = Path(target)
+        if target.suffix.lower() == ".json":
+            raise ValueError(
+                f"{target}: JSON manifests are not supported; use a "
+                f"{DESIGN_SUFFIX} design file"
+            )
         if is_manifest_target(target):
             if (
                 out is not None
@@ -284,7 +288,6 @@ def run_tui(
     settings: Config | None = None,
     *,
     manifest: Manifest | None = None,
-    manifest_path: Path | None = None,
     design_path: Path | None = None,
     design_root: Path | None = None,
     cache: Path | None = None,
@@ -293,11 +296,11 @@ def run_tui(
 ) -> None:
     """Open the explorer on an elaborated design (a seam for unit tests).
 
-    ``manifest``, ``manifest_path``, ``design_path`` and ``cache`` give the
-    app the session state it needs to add sources and write a design file
-    later. ``design_root`` is the root the opened design file names, so a
-    later write keeps that key. They stay optional for callers that only have
-    a design. ``error_log`` is where a live rebuild writes its full failure;
+    ``manifest``, ``design_path`` and ``cache`` give the app the session
+    state it needs to add sources and write a design file later.
+    ``design_root`` is the root the opened design file names, so a later
+    write keeps that key. They stay optional for callers that only have a
+    design. ``error_log`` is where a live rebuild writes its full failure;
     the CLI's ``--error-log`` reaches it here. ``request`` is the launch
     request that opened the session; the app uses it to keep the recent row
     current.
@@ -309,7 +312,6 @@ def run_tui(
         root=root,
         settings=settings,
         manifest=manifest,
-        manifest_path=manifest_path,
         design_path=design_path,
         design_root=design_root,
         cache=cache,
@@ -328,7 +330,7 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     parser = argparse.ArgumentParser(
         prog=prog,
         description=(
-            "Import a source target (or read a manifest or design file), "
+            "Import a source target (or read a .tren.toml design file), "
             "elaborate it and open the TUI. With no target in a terminal, "
             "open the welcome screen."
         ),
@@ -338,8 +340,8 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
         type=Path,
         nargs="?",
         help=(
-            "manifest JSON, .tren.toml design file, .f filelist, .sv/.v "
-            "file, source directory, or Vivado project"
+            ".tren.toml design file, .f filelist, .sv/.v file, source "
+            "directory, or Vivado project"
         ),
     )
     parser.add_argument(
@@ -360,9 +362,9 @@ def main(argv: list[str] | None = None, *, prog: str = "tren open") -> int:
     parser.add_argument(
         "--out", type=Path, default=None,
         help=(
-            "write the imported manifest here; a .tren.toml name writes a "
-            "design file, a directory writes <dir>/manifest.json "
-            "(default: keep it in memory)"
+            "write the imported design to this .tren.toml file; a "
+            "directory writes <dir>/design.tren.toml (default: keep it in "
+            "memory)"
         ),
     )
     parser.add_argument(
@@ -494,25 +496,13 @@ def _present(
         )
         if args.out is not None:
             out_path = _manifest_out_path(args.out)
-            label = "design file" if is_design_file(out_path) else "manifest"
-            print(f"  {label}: {out_path}")
-            log.note(f"{label} written: {out_path}")
+            print(f"  design file: {out_path}")
+            log.note(f"design file written: {out_path}")
     design_path = opened_design_file(request.target)
-    manifest_path: Path | None = None
-    if (
-        request.target is not None
-        and is_manifest_target(request.target)
-        and not is_design_file(request.target)
-    ):
-        manifest_path = Path(request.target)
-    elif args.out is not None:
-        out_path = _manifest_out_path(args.out)
-        if is_design_file(out_path):
-            design_path = out_path
-            # The writer of --out never writes a root key.
-            design_root = None
-        else:
-            manifest_path = out_path
+    if args.out is not None:
+        design_path = _manifest_out_path(args.out)
+        # The writer of --out never writes a root key.
+        design_root = None
     _print_warnings(warnings)
     for line in design_summary(design):
         print(line)
@@ -523,7 +513,6 @@ def _present(
         Path(request.root),
         settings,
         manifest=manifest,
-        manifest_path=manifest_path,
         design_path=design_path,
         design_root=design_root,
         cache=cache,

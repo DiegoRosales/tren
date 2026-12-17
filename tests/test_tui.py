@@ -34,6 +34,7 @@ from tren.designfile import (  # noqa: E402
     DESIGN_SUFFIX,
     DesignDigest,
     design_file_root,
+    load_manifest,
     read_design_file,
     write_design_file,
 )
@@ -94,7 +95,6 @@ class ProjectStateTests(unittest.TestCase):
             root=Path("/project"),
             settings=Config(),
             manifest=manifest,
-            manifest_path=Path("/project/manifest.json"),
             design_path=Path("/project/design.tren.toml"),
             cache=Path("/project/.cache"),
         )
@@ -103,7 +103,6 @@ class ProjectStateTests(unittest.TestCase):
         self.assertIs(app.project.design, design)
         self.assertIs(app.project.manifest, manifest)
         self.assertEqual(app.project.root, Path("/project"))
-        self.assertEqual(app.project.manifest_path, Path("/project/manifest.json"))
         self.assertEqual(
             app.project.design_path, Path("/project/design.tren.toml")
         )
@@ -117,7 +116,7 @@ class ProjectStateTests(unittest.TestCase):
         )
         assert app.project is not None
         self.assertEqual(app.project.cache, Path("config-cache"))
-        self.assertIsNone(app.project.manifest_path)
+        self.assertIsNone(app.project.design_path)
 
     def test_setting_design_updates_the_project(self) -> None:
         first = Design(top="first")
@@ -1010,19 +1009,19 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(modal.inputwidget.value, "")
                 self.assertEqual(app._selected_scope_path(), selected)
 
-    async def test_the_commit_writes_the_manifest_back(self) -> None:
+    async def test_the_commit_leaves_the_opened_design_file_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "a.sv").write_text("")
             manifest = Manifest(sources=("top.sv",), name="memory")
-            manifest_path = root / "manifest.json"
-            manifest.write(manifest_path)
+            design_path = root / "design.tren.toml"
+            write_design_file(manifest, design_path, root)
             app = TrenApp(
                 _add_design(resolved=False),
                 root=root,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
+                design_path=design_path,
             )
             app.elaborator = lambda candidate, warnings: _add_design(
                 resolved=True
@@ -1043,8 +1042,9 @@ class AddSourcesTests(unittest.IsolatedAsyncioTestCase):
                     and app.project.manifest.sources == ("top.sv", "a.sv"),
                 )
 
-                written = Manifest.read(manifest_path)
-                self.assertEqual(written.sources, ("top.sv", "a.sv"))
+                written = read_design_file(design_path, root=root)
+                self.assertEqual(written.sources, ("top.sv",))
+                self.assertTrue(app.design_modified)
 
     async def test_the_modal_rejects_a_bad_path_and_keeps_the_batch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1523,7 +1523,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             old = _add_design(resolved=False)
             new = _add_design(resolved=True)
             manifest = Manifest(sources=("top.sv",), top="top", name="memory")
-            manifest_path = root / "manifest.json"
             calls: list[Manifest] = []
             picked: list[Path] = []
 
@@ -1543,7 +1542,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 root=root,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
             )
             app.picker = picker
             app.elaborator = fake
@@ -1590,10 +1588,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                         ),
                         notes,
                     )
-                    written = Manifest.read(manifest_path)
-                    self.assertEqual(
-                        written.sources, ("top.sv", "ram_model.sv")
-                    )
 
     async def test_f_types_a_path_that_resolves_the_scope(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1602,7 +1596,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             old = _add_design(resolved=False)
             new = _add_design(resolved=True)
             manifest = Manifest(sources=("top.sv",), top="top", name="memory")
-            manifest_path = root / "manifest.json"
             calls: list[Manifest] = []
 
             def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
@@ -1614,7 +1607,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 root=root,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
             )
             app.elaborator = fake
             notes = self._collect(app)
@@ -1660,10 +1652,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     notes,
                 )
-                self.assertEqual(
-                    Manifest.read(manifest_path).sources,
-                    ("top.sv", "ram_model.sv"),
-                )
 
     async def test_a_file_that_does_not_resolve_asks_and_enter_keeps_it(
         self,
@@ -1674,7 +1662,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
             old = _add_design(resolved=False)
             new = _add_design(resolved=False)
             manifest = Manifest(sources=("top.sv",), top="top", name="memory")
-            manifest_path = root / "manifest.json"
             calls: list[Manifest] = []
 
             def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
@@ -1687,7 +1674,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                 root=root,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
             )
             app.elaborator = fake
             app.last_warnings = ["live warning"]
@@ -1750,10 +1736,6 @@ class ResolveScopeTests(unittest.IsolatedAsyncioTestCase):
                         if kwargs.get("title") == "elaboration warning"
                     ],
                     ["candidate warning"],
-                )
-                written = Manifest.read(manifest_path)
-                self.assertEqual(
-                    written.sources, ("top.sv", "other.sv")
                 )
                 self.assertTrue(
                     any(
@@ -2453,7 +2435,7 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_foreign_suffix_keeps_the_modal_open(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for name in ("design.f", "design.toml"):
+            for name in ("design.f", "design.toml", "design.json"):
                 with self.subTest(name=name):
                     app = self._app(root)
                     async with app.run_test(size=(100, 30)) as pilot:
@@ -2745,41 +2727,8 @@ class DesignFileWriteTests(unittest.IsolatedAsyncioTestCase):
                 )
 
 
-class ManifestWriteTests(unittest.TestCase):
-    """A live change writes a JSON manifest and leaves a design file alone."""
-
-    def test_a_design_file_is_not_rewritten_and_a_json_manifest_updates(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            design_path = root / "design.tren.toml"
-            manifest_path = root / "manifest.json"
-            opened = Manifest(sources=("top.sv",), name="memory")
-            write_design_file(opened, design_path, root)
-            opened.write(manifest_path)
-            app = TrenApp(
-                _add_design(resolved=True),
-                root=root,
-                settings=Config(),
-                manifest=opened,
-                manifest_path=manifest_path,
-                design_path=design_path,
-            )
-
-            changed = Manifest(sources=("top.sv", "a.sv"), name="memory")
-            assert app.project is not None
-            app.project = replace(app.project, manifest=changed)
-            app._write_json_manifest(changed)
-
-            self.assertEqual(
-                read_design_file(design_path, root=root).sources,
-                ("top.sv",),
-            )
-            self.assertEqual(
-                Manifest.read(manifest_path).sources, ("top.sv", "a.sv")
-            )
-            self.assertTrue(app.design_modified)
+class DesignModifiedTests(unittest.TestCase):
+    """The live manifest is compared with the opened design file baseline."""
 
     def test_matching_the_baseline_clears_the_modified_state(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -2813,7 +2762,6 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
         *,
         top: str = "top",
         design: Design | None = None,
-        manifest_path: Path | None = None,
     ) -> tuple[TrenApp, Manifest, Path, Design]:
         (root / "top.sv").write_text("")
         manifest = Manifest(sources=("top.sv",), name="memory", top=top)
@@ -2826,7 +2774,6 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
             root=root,
             settings=Config(editor_command="fake-editor"),
             manifest=manifest,
-            manifest_path=manifest_path,
             design_path=design_path,
             error_log=root / "tren_error.log",
         )
@@ -2841,7 +2788,6 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
         *,
         top: str = "top",
         design: Design | None = None,
-        manifest_path: Path | None = None,
     ) -> tuple[TrenApp, Manifest, Design]:
         (root / "top.sv").write_text("")
         manifest = Manifest(sources=("top.sv",), name="memory", top=top)
@@ -2851,7 +2797,6 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
             root=root,
             settings=Config(editor_command="fake-editor"),
             manifest=manifest,
-            manifest_path=manifest_path,
             error_log=root / "tren_error.log",
         )
         notes: list[tuple[str, dict]] = []
@@ -3781,57 +3726,12 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(calls, [])
                 self.assertIsNone(app._draft_path)
 
-    async def test_a_reload_writes_an_opened_json_manifest(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            as_json = root / "memory.json"
-            app, manifest, old = self._manifest_session(
-                root, manifest_path=as_json
-            )
-            manifest.write(as_json)
-            changed = Manifest(
-                sources=("top.sv", "a.sv"), name="memory", top="top"
-            )
-            updated = _add_design(resolved=True)
-
-            def editor(argv: list[str]) -> None:
-                write_design_file(changed, Path(argv[1]), root, base=root)
-
-            def fake(candidate: Manifest, warnings_out: list[str]) -> Design:
-                return updated
-
-            app.editor_runner = editor
-            app.elaborator = fake
-
-            async with app.run_test(size=(100, 30)) as pilot:
-                await pilot.pause()
-                await pilot.press("ctrl+e")
-                await _wait_for(
-                    pilot, lambda: isinstance(app.screen, DesignReloadScreen)
-                )
-                await pilot.press("enter")
-                await _wait_for(
-                    pilot,
-                    lambda: app.elaborating is None
-                    and app.design is updated,
-                )
-
-            self.assertEqual(
-                Manifest.read(as_json).sources, ("top.sv", "a.sv")
-            )
-            self.assertIs(app.design, updated)
-            self.assertIsNot(app.design, old)
-
-    async def test_a_reload_leaves_the_design_file_and_writes_the_json(
+    async def test_a_reload_leaves_the_edited_design_file_unchanged(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            as_json = root / "memory.json"
-            app, manifest, design_path, old = self._session(
-                root, manifest_path=as_json
-            )
-            manifest.write(as_json)
+            app, manifest, design_path, old = self._session(root)
             marker = "# keep this comment\n"
             changed = Manifest(
                 sources=("top.sv", "a.sv"), name="memory", top="top"
@@ -3867,9 +3767,6 @@ class DesignFileEditTests(unittest.IsolatedAsyncioTestCase):
             assert edited
             self.assertEqual(design_path.read_text(), edited[0])
             self.assertIn(marker, design_path.read_text())
-            self.assertEqual(
-                Manifest.read(as_json).sources, ("top.sv", "a.sv")
-            )
             self.assertIs(app.design, updated)
             self.assertIsNot(app.design, old)
 
@@ -4939,10 +4836,11 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         repo = Path(__file__).resolve().parents[1]
-        manifest = Manifest.read(repo / "tests" / "rtl" / "demo.manifest.json")
+        manifest = load_manifest(
+            repo / "tests" / "rtl" / "demo.tren.toml", root=repo
+        )
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            manifest_path = root / "demo.manifest.json"
             cache = IrCache(root / "cache", root=repo)
             initial = elaborate(manifest, repo, cache=cache)
             app = TrenApp(
@@ -4950,7 +4848,6 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 root=repo,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
                 cache=root / "cache",
             )
             app.notify = lambda message, **kwargs: None
@@ -4991,7 +4888,6 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     {port.name: port.direction for port in top.ports},
                     {"a": "in", "b": "in", "alu_result": "out"},
                 )
-                self.assertEqual(Manifest.read(manifest_path).top, "core")
 
                 retained = app.design.scope("top")
                 assert retained is not None
@@ -5021,18 +4917,16 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.design.top, "top")
                 self.assertEqual(app._selected_scope_path(), "top")
                 self.assertEqual(app.title, "tren: top")
-                self.assertEqual(Manifest.read(manifest_path).top, "top")
 
     async def test_t_switches_a_read_slang_design_to_a_non_root_module(
         self,
     ) -> None:
         repo = Path(__file__).resolve().parents[1]
-        manifest = Manifest.read(
-            repo / "tests" / "sv" / "sv_constructs.manifest.json"
+        manifest = load_manifest(
+            repo / "tests" / "sv" / "sv_constructs.tren.toml", root=repo
         )
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            manifest_path = root / "sv_constructs.manifest.json"
             cache = IrCache(root / "cache", root=repo)
             initial = elaborate(manifest, repo, cache=cache)
             self.assertIn("read_slang", initial.created_by or "")
@@ -5041,7 +4935,6 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 root=repo,
                 settings=Config(),
                 manifest=manifest,
-                manifest_path=manifest_path,
                 cache=root / "cache",
             )
             app.notify = lambda message, **kwargs: None
@@ -5070,7 +4963,6 @@ class TopSwitchAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 assert leaf is not None
                 self.assertTrue(leaf.nets)
                 self.assertIsNotNone(app.design.scope("sv_constructs"))
-                self.assertEqual(Manifest.read(manifest_path).top, "sv_leaf")
 
 
 class ElaborationWorkerTests(unittest.IsolatedAsyncioTestCase):

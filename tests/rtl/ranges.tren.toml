@@ -1,0 +1,9 @@
+# TREN design file. Reopen with: tren open ranges.tren.toml
+name = "ranges"
+top = "ranges"
+frontend = "auto"
+sources = ["ranges.sv"]
+incdirs = []
+slang_flags = []
+yosys_flags = []
+blackboxes = []

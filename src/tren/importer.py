@@ -5,26 +5,26 @@ least-work option. slang consumes these natively as *command files* (``-f``
 cwd-relative, ``-F`` file-relative). Verified on sv-lang 12.0 that ``//``
 line comments, ``-D``/``-I``, ``+incdir+`` and source paths all parse inside
 one, and that an unknown option is a hard error. This importer mirrors that
-grammar, reads paths *file-relative* (the ``-F`` reading, so the manifest
-survives moving the repo), and writes every path relative to the invocation
-root -- the same convention the elaborator and the hand-written demo manifest
-use.
+grammar, reads paths *file-relative* (the ``-F`` reading, so the design
+survives moving the repo), and stores every path relative to the design file
+it writes.
 
 Without a filelist, a bare directory is scanned for ``*.sv``/``*.v`` sources,
 which is what makes ``tren import rtl`` work for the demo fixture.
 
-Every imported manifest carries ``IMPORT_SLANG_FLAGS``: the slang tolerances
+Every imported design carries ``IMPORT_SLANG_FLAGS``: the slang tolerances
 for constructs Vivado and yosys accept (see the constant). The reader edits or
-removes them in the manifest, so the tolerance stays visible with the design.
+removes them in the design file, so the tolerance stays visible with the
+design.
 
-Importers are bootstrap, not a dependency: they produce the same manifest a
+Importers are bootstrap, not a dependency: they produce the same design a
 human would hand-write. Nested ``-f`` command files are not followed, and
 unknown ``-``/``+`` options warn rather than fail -- slang itself would hard-
 error on them at elaboration time, so a warning is the honest minimum.
 
 CLI (from the repo root, inside the nix dev shell):
 
-    nix develop . -c tren import tests/rtl              # -> tests/rtl/manifest.json
+    nix develop . -c tren import tests/rtl/demo.sv      # -> tests/rtl/design.tren.toml
     nix develop . -c tren import tests/rtl/sources.f --name demo
     nix develop . -c tren import tests/rtl/demo.sv
     nix develop . -c tren import -f a.sv -f b.sv        # explicit source list
@@ -44,6 +44,9 @@ from pathlib import Path
 
 from . import log
 from .designfile import (
+    DEFAULT_DESIGN_NAME,
+    DESIGN_SUFFIX,
+    check_design_file_target,
     is_design_file,
     is_project_config_name,
     read_design_file,
@@ -429,15 +432,20 @@ def import_manifest(
     ``params`` are preprocessor defines and top-level parameter overrides;
     a CLI value wins over a filelist value.
 
-    A directory that holds exactly one design file reads that file. Two
-    design files, or a design file and a filelist, raise ValueError and ask
-    for one explicit target. A directory with only the bare ``.tren.toml``
+    A directory that holds exactly one design file reads that file, even when
+    it also holds a filelist. Two design files raise ValueError and ask for
+    one explicit target. A directory with only the bare ``.tren.toml``
     project configuration file still scans for sources.
     """
     target = Path(target)
     root = Path.cwd() if root is None else Path(root)
     warnings = [] if warnings_out is None else warnings_out
 
+    if target.suffix.lower() == ".json":
+        raise ValueError(
+            f"{target}: JSON manifests are not supported; use a "
+            f"{DESIGN_SUFFIX} design file"
+        )
     if is_design_file(target) or is_project_config_name(target):
         raise ValueError(
             f"{target}: a .tren.toml name is a design file or the project "
@@ -483,13 +491,6 @@ def import_manifest(
                 raise ValueError(
                     "multiple design files found: "
                     + ", ".join(str(p) for p in design_files)
-                    + " -- pass one explicitly"
-                )
-            if filelists:
-                raise ValueError(
-                    "a design file and a filelist found: "
-                    f"{design_files[0]}, "
-                    + ", ".join(str(p) for p in filelists)
                     + " -- pass one explicitly"
                 )
             if name is not None or top is not None or defines or params:
@@ -587,9 +588,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out", type=Path, default=None,
-        help="manifest path; a .tren.toml name writes a design file "
-        "(default: <target dir>/manifest.json, or <cwd>/manifest.json "
-        "with -f)",
+        help="write the design to this .tren.toml file; a directory writes "
+        "<dir>/design.tren.toml (default: <target dir>/design.tren.toml, "
+        "or <cwd>/design.tren.toml with -f)",
     )
     parser.add_argument(
         "--name", default=None,
@@ -653,29 +654,24 @@ def main(argv: list[str] | None = None) -> int:
                 warnings_out=warnings,
             )
             base = args.target.parent if args.target.is_file() else args.target
-        out = args.out if args.out is not None else base / "manifest.json"
-        out = out.resolve()
-        if is_project_config_name(out):
-            raise ValueError(
-                f"{out}: the bare .tren.toml name is the project "
-                "configuration file, not a design file; add a name before "
-                "the suffix"
-            )
-        design_file = is_design_file(out)
-        if design_file:
-            write_design_file(manifest, out, Path.cwd())
+        if args.out is None:
+            out = base / DEFAULT_DESIGN_NAME
         else:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            manifest.write(out)
+            out = args.out.resolve()
+            if out.is_dir():
+                out = out / DEFAULT_DESIGN_NAME
+            elif not out.suffix:
+                out = Path(str(out) + DESIGN_SUFFIX)
+        check_design_file_target(out)
+        write_design_file(manifest, out, Path.cwd())
     except (OSError, ValueError) as exc:
         for warning in warnings:
             log.print_warning(warning)
         print(f"tren import: {exc}", file=sys.stderr)
         return 2
 
-    what = "design file" if design_file else "manifest"
     print(
-        f"wrote {what} for {len(manifest.sources)} source(s) to {out}\n"
+        f"wrote design file for {len(manifest.sources)} source(s) to {out}\n"
         f"  name={manifest.name} top={manifest.top} format={effective}"
     )
     for inc in manifest.incdirs:

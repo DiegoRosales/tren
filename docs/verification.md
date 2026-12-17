@@ -22,7 +22,7 @@ Two rules from `AGENTS.md` shape everything here:
 | 3. Headless UI drives | the real TUI driven by textual Pilot | `test_drive.py`, `make drive` / `drive-real` | yes |
 | 4. Real-terminal round trip | OSC 52 bytes + `$EDITOR` invocation, and the rendered active-pane cue, status path formats, yank marker and tmux provider, on a real terminal | `tools/osc52_roundtrip.sh`, `make roundtrip`, `tools/pane_cue_capture.sh`, `make pane-cue` | no (needs tmux/pty) |
 | 5. Scale / cache profile | lazy-load materialisation + elaboration cache | `tools/profile_1k_scopes.py`, `make profile` | no |
-| 6. Importers on real artefacts | manifests read real Vivado/HLS RTL workspaces | `make test-import-rtl` / `make hls-*` (manual) | no (reference workspaces live outside CI) |
+| 6. Importers on real artefacts | importers read real Vivado/HLS RTL workspaces | `make test-import-rtl` / `make hls-*` (manual) | no (reference workspaces live outside CI) |
 
 `make check` = layers 1 + 3 (the CI workflow's exact steps). Layer 4/5 run
 locally; layer 4 needs a terminal so it is not in CI.
@@ -50,7 +50,7 @@ Pure Python plus `make -n` dry runs of the Makefile.
   status line uses.
 - **Importers** (`tests/test_importer.py` / `test_vivado.py`): filelist
   grammar, dir scans, the directory rule (one design file is used; two design
-  files, or a design file plus a `.f` filelist, stop with an error), Vivado
+  files stop with an error), Vivado
   `.xpr` FileSets/TopModule/`$PSRCDIR` vars, `.vh` include-file exclusion,
   format autodetection.
 - **Design file** (`tests/test_designfile.py`): every field round-trips
@@ -62,9 +62,9 @@ Pure Python plus `make -n` dry runs of the Makefile.
   omitted and wrongly typed top. The TUI tests assert that a live source add
   or top switch leaves the opened design file unchanged and marks
   `project modified (w to save)` in the top line, that `w` overwrites the
-  opened file without a prompt and clears the mark, that `W` opens the Save As
-  screen and writes another path, and that a JSON manifest still mirrors the
-  live manifest.
+  opened file without a prompt and clears the mark, and that `W` opens the
+  Save As screen and writes another path. A `.json` target or output name is
+  rejected with an error that names the path.
 - **Manifest** (`tests/test_ir.py` + `cache`): canonical bytes stable across
   dict ordering; cache key changes with source mtime/size.
 - **Configuration** (`tests/test_config.py`): the four layers in precedence
@@ -119,7 +119,7 @@ with unknown directions and ends resolved with `in`/`out` directions.
 the demo, switches to `core` through the real backends, asserts that `core`
 becomes the design top with real `in`/`out` directions and its own tree, then
 switches back to `top`. A non-root top makes the elaborator re-root the
-scope subtree at the module name, so the manifest top and the tree agree.
+scope subtree at the module name, so the design top and the tree agree.
 
 The same class covers the read_slang path. It opens
 `tests/sv/sv_constructs.sv` (the netlist falls back to read_slang), switches
@@ -174,7 +174,7 @@ fixture (no tools) and real-IR mode. Two flavours:
   per pane, the status path following each `Y` format, and an app built with a
   `Config` that starts with its line-number, yank, editor and theme settings;
   fast, no tools.
-- `make drive-real` - `test_drive.py --manifest tests/rtl/demo.manifest.json`:
+- `make drive-real` - `test_drive.py --manifest tests/rtl/demo.tren.toml`:
   the *real* elaboration, source-pane focus/auto-follow, trace tree expansion
   with positional matching down to `$xor` (a branch keeps its siblings), cell
   rows stepping into their pins and the logic cone behind yosys intermediates,
@@ -210,11 +210,10 @@ read failure, backend failure, cleanup, and the missing-manifest message. It
 also covers the in-flight rebuild guard, a malformed editor command, a second
 edit that lands between the question and enter, and a relative source in a
 temporary draft that resolves from the session root. It also proves that
-`ctrl+e` leaves the end-of-line key to a focused Input. A reload writes an
-opened JSON manifest and does not rewrite the design file. The editor runner
-is injected, so the test checks the bare path without a suspend. Layer 4
-still covers the shared suspend path through `e` and `E`; it does not drive
-`ctrl+e`.
+`ctrl+e` leaves the end-of-line key to a focused Input. A reload adopts the
+edited design file and does not rewrite it. The editor runner is injected, so
+the test checks the bare path without a suspend. Layer 4 still covers the
+shared suspend path through `e` and `E`; it does not drive `ctrl+e`.
 
 The command palette (`ctrl+p`) has its own coverage. `CommandPaletteTests` in
 `tests/test_tui.py` opens textual's palette, checks that a TREN row shows its
@@ -297,14 +296,14 @@ Importers are the interface to the *outside* (Vivado, HLS, vendor
 filelists), so their verification runs against real exported RTL rather than
 hand-made fixtures:
 
-- `make test-import-rtl` regenerates `tests/rtl/manifest.json` from the demo
-  source tree;
+- `make test-import-rtl` imports `tests/rtl/demo.sv` to
+  `.cache/tests-rtl.tren.toml`;
 - `make hls-import`/`hls-elaborate BLOCK=...` read the committed
   `tests/hls_examples/hls/<block>/rtl_output` sets - `test_adder_2p`,
   `test_axis_interfaces`, and `fft_wrapper` (140 scopes / ~50k bit-links /
   1763 boundaries) elaborate end-to-end with no Xilinx install;
 - the Vivado import was validated against the reference Vitis HLS 2025.2
-  workspace (`project.xpr` -> 50-source manifest, `.vh` include-files
+  workspace (`project.xpr` -> 50-source design file, `.vh` include-files
   excluded, `ipshared` duplicates collapsed), and against a normal Vivado
   workspace (`<name>.xpr` -> `<name>.srcs` FileSet paths resolved).
 
@@ -363,10 +362,10 @@ ceremony:
 | top switch (`t`) | keep the declared-module order roots-first, re-check the non-root re-root with the real backends, and re-check the read_slang `--top` path on `tests/sv/sv_constructs.sv` | `make check` |
 | pane styling / anything the Tree renders | assert the style in the drives **and** capture a real terminal | `make check` + `make pane-cue` |
 | elaborator / CLI / importers | extend acceptance, re-run on demo + an HLS block | `make check` + `make hls-elaborate BLOCK=...` |
-| a new `slang_flags` / `yosys_flags` in the manifest | update argv-construction tests, re-run on the zybo reference design | `make check` + elaborate the zybo manifest under `.#tren-yosys-src` |
-| a manifest field | it is part of `Manifest.canonical_bytes()`, so the cache invalidates itself; add the round-trip and rejection tests, and update the manifest table in `docs/command_reference.md` | `make check` |
-| the netlist frontend (`run_yosys`, `module_key`) | elaborate `tests/rtl/demo.manifest.json` (must stay on `read_verilog`) and `tests/sv/sv_constructs.manifest.json` (must fall back to `read_slang`); both must give the same scope tree shape | `make check` |
-| inferred black boxes (`stubs.py`) | elaborate `tests/sv/missing_rtl.manifest.json`: the design opens, the boxes are `unresolved`, their port directions are `unknown`, and a design that needs no stub writes none | `make check` |
+| a new `slang_flags` / `yosys_flags` in the design file | update argv-construction tests, re-run on the zybo reference design | `make check` + elaborate the zybo design file under `.#tren-yosys-src` |
+| a design file field | it is part of `Manifest.canonical_bytes()`, so the cache invalidates itself; add the round-trip and rejection tests, and update the design file table in `docs/command_reference.md` | `make check` |
+| the netlist frontend (`run_yosys`, `module_key`) | elaborate `tests/rtl/demo.tren.toml` (must stay on `read_verilog`) and `tests/sv/sv_constructs.tren.toml` (must fall back to `read_slang`); both must give the same scope tree shape | `make check` |
+| inferred black boxes (`stubs.py`) | elaborate `tests/sv/missing_rtl.tren.toml`: the design opens, the boxes are `unresolved`, their port directions are `unknown`, and a design that needs no stub writes none | `make check` |
 | backend flag / format claim | **verify against the tool first** (AGENTS section 4) | run tool, then encode as test |
 | flake / tool versions | re-verify everything | full `make check` + update cache/version notes |
 

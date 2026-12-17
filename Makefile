@@ -32,10 +32,10 @@ HLS_EXAMPLES_PATH := tests/hls_examples
 help:
 	@echo "TREN examples and command smoke tests (run inside a dev shell; NIX_DEV=1 to wrap in nix develop):"
 	@echo
-	@echo "  make test-open-manifest       TUI on the real demo IR (tests/rtl/demo.manifest.json)"
-	@echo "  make test-open-rtl            import + elaborate + open (TARGET=tests/rtl default)"
-	@echo "  make test-import-rtl          regenerate tests/rtl/manifest.json from tests/rtl/ (dir scan)"
-	@echo "  make test-elaborate-manifest  elaborate the demo manifest -> IR summary (cached)"
+	@echo "  make test-open-manifest       TUI on the real demo IR (tests/rtl/demo.tren.toml)"
+	@echo "  make test-open-rtl            import + elaborate + open (TARGET=tests/rtl/demo.sv default)"
+	@echo "  make test-import-rtl          import tests/rtl/demo.sv to .cache/tests-rtl.tren.toml"
+	@echo "  make test-elaborate-manifest  elaborate the demo design file -> IR summary (cached)"
 	@echo "  make test                     unit tests"
 	@echo "  make drive                    headless Pilot drive, fixture mode"
 	@echo "  make drive-real               headless Pilot drive, real IR + trace/black-box flows"
@@ -64,9 +64,9 @@ help:
 # --- interactive TUI (q quits) --------------------------------------------
 
 test-open-manifest:
-	$(NIX) tren open tests/rtl/demo.manifest.json
+	$(NIX) tren open tests/rtl/demo.tren.toml
 
-TARGET ?= tests/rtl
+TARGET ?= tests/rtl/demo.sv
 
 test-open-rtl:
 	$(NIX) tren open $(TARGET)
@@ -74,10 +74,10 @@ test-open-rtl:
 # --- examples (all verified, non-interactive) -----------------------------
 
 test-import-rtl:
-	$(NIX) tren import tests/rtl --out tests/rtl/manifest.json
+	$(NIX) tren import tests/rtl/demo.sv --out .cache/tests-rtl.tren.toml
 
 test-elaborate-manifest:
-	$(NIX) tren elaborate tests/rtl/demo.manifest.json
+	$(NIX) tren elaborate tests/rtl/demo.tren.toml
 
 test:
 	$(NIX) python -m unittest discover -s tests
@@ -86,7 +86,7 @@ drive:
 	$(NIX) python test_drive.py
 
 drive-real:
-	$(NIX) python test_drive.py --manifest tests/rtl/demo.manifest.json
+	$(NIX) python test_drive.py --manifest tests/rtl/demo.tren.toml
 
 roundtrip:
 	$(NIX) bash tools/osc52_roundtrip.sh
@@ -112,7 +112,7 @@ check: test drive drive-real
 
 HLS_RTL_DIR = $(HLS_EXAMPLES_PATH)/hls
 BLOCK ?= fft_wrapper
-HLS_RTL_MANIFEST = .cache/hls/$(BLOCK).json
+HLS_RTL_MANIFEST = .cache/hls/$(BLOCK).tren.toml
 
 hls-import:
 	@mkdir -p .cache/hls

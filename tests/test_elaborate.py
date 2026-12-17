@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tren import log  # noqa: E402
 from tren.cache import IrCache  # noqa: E402
 from tren.config import Config  # noqa: E402
+from tren.designfile import load_manifest, write_design_file  # noqa: E402
 from tren.importer import import_manifest  # noqa: E402
 from tren.elaborate import (  # noqa: E402
     _bit_key,
@@ -417,31 +418,40 @@ class ModuleKeyTests(unittest.TestCase):
         self.assertIsNone(module_key(modules, "absent", "top.u_x", base_to_key))
 
 
-class ElaborateMainWarningTests(unittest.TestCase):
-    def test_duplicate_defines_and_params_warn(self) -> None:
+class ElaborateMainTests(unittest.TestCase):
+    def test_a_json_manifest_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "manifest.json"
-            Manifest(
-                name="d",
-                sources=("a.sv",),
-                defines=(("W", "8"), ("W", "16")),
-                params=(("P", "8"), ("P", "16")),
-                top="top",
-            ).write(path)
+            root = Path(td)
+            path = root / "manifest.json"
+            path.write_text("{}")
             err = io.StringIO()
+            with mock.patch(
+                "tren.elaborate.load_config",
+                return_value=mock.Mock(config=Config()),
+            ), redirect_stderr(err), redirect_stdout(io.StringIO()):
+                code = elaborate_main([str(path), "--nolog"])
+        self.assertEqual(code, 2)
+        self.assertIn(str(path), err.getvalue())
+        self.assertIn("JSON manifests are not supported", err.getvalue())
+
+    def test_a_design_file_elaborates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.tren.toml"
+            write_design_file(
+                Manifest(name="d", sources=("a.sv",), top="top"), path, root
+            )
             with mock.patch(
                 "tren.elaborate.load_config",
                 return_value=mock.Mock(config=Config()),
             ), mock.patch(
                 "tren.elaborate.elaborate", return_value=Design(top="top")
-            ) as build, redirect_stderr(err), redirect_stdout(io.StringIO()):
-                code = elaborate_main([str(path), "--nolog"])
+            ) as build, redirect_stdout(io.StringIO()):
+                code = elaborate_main([str(path), "--root", str(root), "--nolog"])
         self.assertEqual(code, 0)
-        self.assertIn("macro W is defined more than once", err.getvalue())
-        self.assertIn("parameter P is defined more than once", err.getvalue())
         built = build.call_args.args[0]
-        self.assertEqual(built.defines, (("W", "16"),))
-        self.assertEqual(built.params, (("P", "16"),))
+        self.assertEqual(built.name, "d")
+        self.assertEqual(built.top, "top")
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -737,8 +747,8 @@ class UnknownDirectionAcceptanceTests(unittest.TestCase):
     """
 
     def test_unresolved_instance_reaches_the_ir_as_unknown(self) -> None:
-        manifest = Manifest.read(
-            REPO / "tests" / "rtl" / "unknown_direction.manifest.json"
+        manifest = load_manifest(
+            REPO / "tests" / "rtl" / "unknown_direction.tren.toml", root=REPO
         )
         design = elaborate(manifest, REPO, cache=None)
         scope = design.scope("unknown_direction")
@@ -1101,7 +1111,9 @@ class DemoAcceptanceTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.manifest = Manifest.read(REPO / "tests" / "rtl" / "demo.manifest.json")
+        cls.manifest = load_manifest(
+            REPO / "tests" / "rtl" / "demo.tren.toml", root=REPO
+        )
 
     def test_acceptance_criteria(self) -> None:
         design = elaborate(self.manifest, REPO, cache=None)
@@ -1346,7 +1358,9 @@ class GenerateAcceptanceTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.manifest = Manifest.read(REPO / "tests" / "rtl" / "generate.manifest.json")
+        cls.manifest = load_manifest(
+            REPO / "tests" / "rtl" / "generate.tren.toml", root=REPO
+        )
         cls.design = elaborate(cls.manifest, REPO, cache=None)
 
     def test_active_generate_blocks_are_scopes(self) -> None:
@@ -1536,7 +1550,9 @@ class SvConstructAcceptanceTests(unittest.TestCase):
     """
 
     def test_assignment_pattern_and_streaming_operator(self) -> None:
-        manifest = Manifest.read(REPO / "tests" / "sv" / "sv_constructs.manifest.json")
+        manifest = load_manifest(
+            REPO / "tests" / "sv" / "sv_constructs.tren.toml", root=REPO
+        )
         design = elaborate(manifest, REPO, cache=None)
         self.assertIn("read_slang", design.created_by or "")
         names = {scope.name for scope in design.scopes}
@@ -1563,7 +1579,9 @@ class SvConstructAcceptanceTests(unittest.TestCase):
         )
 
     def test_a_parsable_design_stays_on_read_verilog(self) -> None:
-        manifest = Manifest.read(REPO / "tests" / "rtl" / "demo.manifest.json")
+        manifest = load_manifest(
+            REPO / "tests" / "rtl" / "demo.tren.toml", root=REPO
+        )
         design = elaborate(manifest, REPO, cache=None)
         self.assertIn("read_verilog", design.created_by or "")
 
@@ -1740,7 +1758,11 @@ class DeclaredRangeAcceptanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.design = elaborate(
-            Manifest.read(REPO / "tests" / "rtl" / "ranges.manifest.json"), REPO, cache=None
+            load_manifest(
+                REPO / "tests" / "rtl" / "ranges.tren.toml", root=REPO
+            ),
+            REPO,
+            cache=None,
         )
 
     def test_ports_keep_the_declared_range(self) -> None:

@@ -1,6 +1,6 @@
 """Elaboration runner: a manifest -> the TREN IR.
 
-The manifest is a JSON manifest or a ``.tren.toml`` design file.
+The input is a ``.tren.toml`` design file.
 
 Wraps the pinned CLIs (versions recorded in README.md):
 
@@ -29,8 +29,8 @@ this module produces the real, path-keyed IR.
 
 Usage (from the repo root, inside the nix dev shell):
 
-    nix develop . -c bash -c "PYTHONPATH=src python -m tren.elaborate tests/rtl/demo.manifest.json"
-    nix develop . -c bash -c "PYTHONPATH=src python -m tren.elaborate --refresh tests/rtl/demo.manifest.json"
+    nix develop . -c bash -c "PYTHONPATH=src python -m tren.elaborate tests/rtl/demo.tren.toml"
+    nix develop . -c bash -c "PYTHONPATH=src python -m tren.elaborate --refresh tests/rtl/demo.tren.toml"
 """
 
 from __future__ import annotations
@@ -1471,8 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
         "manifest",
         type=Path,
         help=(
-            "manifest JSON or .tren.toml design file "
-            "(sources relative to --root)"
+            ".tren.toml design file (sources relative to --root)"
         ),
     )
     parser.add_argument(
@@ -1494,7 +1493,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--frontend", choices=FRONTENDS, default=None,
         help=(
-            "yosys frontend for the netlist pass (default: the manifest's "
+            "yosys frontend for the netlist pass (default: the design file's "
             "frontend, itself 'auto': read_verilog, then read_slang on failure)"
         ),
     )

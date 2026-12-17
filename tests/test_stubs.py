@@ -8,18 +8,20 @@ Run:  nix develop . -c bash -c "PYTHONPATH=src python -m unittest discover -s te
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.cache import IrCache  # noqa: E402
+from tren.designfile import load_manifest  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
-from tren.manifest import Manifest  # noqa: E402
 from tren.stubs import Stub, infer, main as stub_main, render, summary  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -284,10 +286,10 @@ class StubInferenceTests(unittest.TestCase):
 class InferredBlackboxAcceptanceTests(unittest.TestCase):
     """A design with an SV construct and a missing module now elaborates."""
 
-    MANIFEST = REPO / "tests" / "sv" / "missing_rtl.manifest.json"
+    MANIFEST = REPO / "tests" / "sv" / "missing_rtl.tren.toml"
 
     def test_design_elaborates_with_the_box_inferred(self) -> None:
-        manifest = Manifest.read(self.MANIFEST)
+        manifest = load_manifest(self.MANIFEST, root=REPO)
         warnings: list[str] = []
         design = elaborate(
             manifest, REPO, cache=None, warnings_out=warnings
@@ -311,7 +313,7 @@ class InferredBlackboxAcceptanceTests(unittest.TestCase):
     def test_box_port_directions_stay_unknown(self) -> None:
         # The stub declares every port an input so that any expression is
         # accepted. TREN must not let that guess reach the trace.
-        manifest = Manifest.read(self.MANIFEST)
+        manifest = load_manifest(self.MANIFEST, root=REPO)
         design = elaborate(manifest, REPO, cache=None)
         box = design.scope("missing_rtl.u_ip")
         assert box is not None
@@ -320,7 +322,7 @@ class InferredBlackboxAcceptanceTests(unittest.TestCase):
         self.assertTrue(any(link.unknown for link in conn["q"].bits))
 
     def test_stub_file_lands_in_the_cache(self) -> None:
-        manifest = Manifest.read(self.MANIFEST)
+        manifest = load_manifest(self.MANIFEST, root=REPO)
         with tempfile.TemporaryDirectory() as td:
             cache = IrCache(td, root=REPO)
             warnings: list[str] = []
@@ -337,7 +339,9 @@ class InferredBlackboxAcceptanceTests(unittest.TestCase):
             self.assertTrue(cache.path(manifest).is_file())
 
     def test_a_design_read_verilog_parses_writes_no_stub(self) -> None:
-        manifest = Manifest.read(REPO / "tests" / "rtl" / "demo.manifest.json")
+        manifest = load_manifest(
+            REPO / "tests" / "rtl" / "demo.tren.toml", root=REPO
+        )
         with tempfile.TemporaryDirectory() as td:
             cache = IrCache(td, root=REPO)
             warnings: list[str] = []
@@ -358,7 +362,7 @@ class StubCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "stubs.sv"
             code = stub_main([
-                str(REPO / "tests" / "sv" / "missing_rtl.manifest.json"),
+                str(REPO / "tests" / "sv" / "missing_rtl.tren.toml"),
                 "--root", str(REPO),
                 "--out", str(out),
                 "--nolog",
@@ -369,11 +373,22 @@ class StubCommandTests(unittest.TestCase):
 
     def test_a_complete_design_reports_nothing_to_do(self) -> None:
         code = stub_main([
-            str(REPO / "tests" / "rtl" / "demo.manifest.json"),
+            str(REPO / "tests" / "rtl" / "demo.tren.toml"),
             "--root", str(REPO),
             "--nolog",
         ])
         self.assertEqual(code, 0)
+
+    def test_a_json_manifest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "manifest.json"
+            path.write_text("{}")
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                code = stub_main([str(path), "--nolog"])
+            self.assertEqual(code, 2)
+            self.assertIn(str(path), stderr.getvalue())
+            self.assertIn("JSON manifests are not supported", stderr.getvalue())
 
 
 if __name__ == "__main__":

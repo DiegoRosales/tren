@@ -210,22 +210,17 @@ def entry_from_project(
 ) -> RecentEntry:
     """Build the recent entry for the live state of a session.
 
-    A design file wins, then a JSON manifest. A session with neither becomes
-    a source-file list, because a later open must reproduce the same files,
-    defines and parameters. The path of a source file resolves against the
-    project root.
+    A design file wins. A session with no design file becomes a source-file
+    list, because a later open must reproduce the same files, defines and
+    parameters. The path of a source file resolves against the project root.
 
-    The entry for a design file or a manifest leaves out the top module and
-    the name: the file carries both, and `load_target` rejects those options
-    for such a target.
+    The entry for a design file leaves out the top module and the name: the
+    file carries both, and `load_target` rejects those options for such a
+    target.
     """
     root = Path(project.root).resolve()
     manifest = project.manifest
-    target = (
-        project.design_path
-        if project.design_path is not None
-        else project.manifest_path
-    )
+    target = project.design_path
     if target is not None:
         return RecentEntry(
             target=Path(target).resolve(),

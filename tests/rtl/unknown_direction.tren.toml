@@ -1,0 +1,9 @@
+# TREN design file. Reopen with: tren open unknown_direction.tren.toml
+name = "unknown_direction"
+top = "unknown_direction"
+frontend = "auto"
+sources = ["unknown_direction.sv"]
+incdirs = []
+slang_flags = []
+yosys_flags = []
+blackboxes = []

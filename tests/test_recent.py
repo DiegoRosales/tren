@@ -319,15 +319,10 @@ class EntryFromProjectTests(unittest.TestCase):
         self.assertEqual(entry.format, "auto")
         self.assertEqual(entry.opened, 5.0)
 
-    def test_a_manifest_is_the_target_when_no_design_file_exists(self) -> None:
-        manifest = self.root / "manifest.json"
-        manifest.write_text("{}")
-        entry = entry_from_project(
-            self._project(manifest_path=manifest), opened=5.0
-        )
-        self.assertEqual(entry.target, manifest)
-        self.assertEqual(entry.files, ())
-        self.assertIsNone(entry.top)
+    def test_a_session_without_a_design_file_lists_its_sources(self) -> None:
+        entry = entry_from_project(self._project(), opened=5.0)
+        self.assertIsNone(entry.target)
+        self.assertEqual(entry.files, (str((self.root / "a.sv").resolve()),))
 
     def test_a_session_with_no_file_lists_its_sources(self) -> None:
         manifest = Manifest(

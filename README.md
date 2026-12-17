@@ -53,7 +53,7 @@ tren open docs/examples/one-file/counter.sv --top counter
 ```
 
 The first run elaborates the design and creates a cache. Later runs reuse the
-cache when the manifest and source files have not changed.
+cache when the design file and source files have not changed.
 
 To install the source checkout in a virtual environment:
 
@@ -70,7 +70,7 @@ pip install -e .
 
 - [Quick start](docs/quick_start.md) walks through opening example designs.
 - [Command reference](docs/command_reference.md) lists commands, options, and
-  manifest fields.
+  design file fields.
 - [Advanced usage](docs/advanced_usage.md) covers design files, parameters,
   defines, caches, Vivado projects, and HLS imports.
 - [Configuration](docs/configuration.md) describes configuration files and
@@ -84,10 +84,10 @@ pip install -e .
 
 ### Opening a design
 
-Open a source file, a directory, a design file, a Vivado project, or a JSON
-manifest. Pass `--top` when the top module is not named `top`. A single file
-target without `--top` uses `top`; when the file has no module named `top`,
-the session does not open.
+Open a source file, a directory, a design file, or a Vivado project. Pass
+`--top` when the top module is not named `top`. A single file target without
+`--top` uses `top`; when the file has no module named `top`, the session does
+not open.
 
 ```sh
 tren open path/to/rtl --top my_top
@@ -95,10 +95,10 @@ tren open path/to/design.sv --top my_top
 tren open -f rtl/top.sv -f rtl/alu.sv --top my_top
 tren open path/to/design.tren.toml
 tren open path/to/project.xpr
-tren open path/to/manifest.json
 ```
 
-A directory with one design file uses that file. A design file can name a
+A directory with one design file uses that file. TREN reads only `.tren.toml`
+design files; a `.json` target stops with an error. A design file can name a
 `root` directory for its relative paths.
 
 ### Start with no project
@@ -110,15 +110,15 @@ status 2.
 
 The welcome screen has a start menu and a recent menu. Use `tab` and
 `shift+tab` to switch menus, `j`/`k` or the arrow keys to move, and `enter` to
-open a row. The start menu opens a design file or manifest, a single RTL
-file, or a Vivado project. Press `x` in the recent menu to forget an entry,
-and `escape` or `q` to quit. A failed load returns to the welcome screen.
+open a row. The start menu opens a design file, a single RTL file, or a
+Vivado project. Press `x` in the recent menu to forget an entry, and `escape`
+or `q` to quit. A failed load returns to the welcome screen.
 
-The recent menu follows the live session. A session with no design file or
-manifest keeps added sources. A JSON manifest receives added sources; a
-`.tren.toml` file stays unchanged and marks `project modified (w to save)`.
-Press `w` to save it or `W` for Save As. The list lives in
-`$XDG_STATE_HOME/tren/recent.json`, or `~/.local/state/tren/recent.json`.
+The recent menu follows the live session. A session with no design file keeps
+added sources in memory. An opened `.tren.toml` file stays unchanged and
+marks `project modified (w to save)`. Press `w` to save it or `W` for Save As.
+The list lives in `$XDG_STATE_HOME/tren/recent.json`, or
+`~/.local/state/tren/recent.json`.
 
 Use `-D NAME[=VALUE]` to define a macro and `-G NAME=VALUE` to override a
 top-level parameter. Both can be repeated. See the

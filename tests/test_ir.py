@@ -194,18 +194,10 @@ class ParamOverrideTests(unittest.TestCase):
 
 
 class ManifestTests(unittest.TestCase):
-    def test_manifest_round_trips(self) -> None:
-        m = Manifest(name="d", sources=("a.v",), defines=(("W", "32"),), top="top")
-        self.assertEqual(Manifest.from_json(m.to_json()), m)
-
-    def test_frontend_round_trips_and_defaults_to_auto(self) -> None:
-        m = Manifest(sources=("a.v",), frontend="slang")
-        self.assertEqual(Manifest.from_json(m.to_json()).frontend, "slang")
-        self.assertEqual(Manifest.from_json('{"sources": ["a.v"]}').frontend, "auto")
-
-    def test_frontend_rejects_a_typo(self) -> None:
-        with self.assertRaises(ValueError):
-            Manifest.from_json('{"sources": ["a.v"], "frontend": "sv"}')
+    def test_the_json_file_methods_are_removed(self) -> None:
+        for name in ("to_json", "from_json", "write", "read"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(Manifest, name))
 
     def test_frontend_changes_the_cache_key(self) -> None:
         auto = Manifest(sources=("a.v",))

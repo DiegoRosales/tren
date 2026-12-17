@@ -19,7 +19,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tren.designfile import (  # noqa: E402
+    DESIGN_SUFFIX,
     DesignDigest,
+    check_design_file_target,
     design_file_root,
     design_file_top,
     is_design_file,
@@ -544,13 +546,50 @@ class LoadManifestTests(unittest.TestCase):
             self.assertIn(".tren.toml", message)
             self.assertIn("project configuration file", message)
 
-    def test_a_json_manifest(self) -> None:
+    def test_a_json_manifest_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            manifest = _full_manifest()
             path = root / "manifest.json"
-            manifest.write(path)
-            self.assertEqual(load_manifest(path, root=root), manifest)
+            path.write_text("{}")
+            with self.assertRaises(ValueError) as caught:
+                load_manifest(path, root=root)
+            message = str(caught.exception)
+            self.assertIn(str(path), message)
+            self.assertIn("JSON manifests are not supported", message)
+
+    def test_any_other_name_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / "design.toml"
+            path.write_text("sources = []\n")
+            with self.assertRaises(ValueError) as caught:
+                load_manifest(path, root=root)
+            message = str(caught.exception)
+            self.assertIn(str(path), message)
+            self.assertIn(DESIGN_SUFFIX, message)
+
+
+class OutNameTests(unittest.TestCase):
+    def test_a_named_design_file_is_accepted(self) -> None:
+        check_design_file_target("design.tren.toml")
+        check_design_file_target("/a/b/other.tren.toml")
+
+    def test_a_json_name_is_rejected(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            check_design_file_target("design.json")
+        message = str(caught.exception)
+        self.assertIn("design.json", message)
+        self.assertIn("JSON manifests are not supported", message)
+
+    def test_the_bare_config_name_is_rejected(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            check_design_file_target(".tren.toml")
+        self.assertIn("project configuration file", str(caught.exception))
+
+    def test_a_foreign_suffix_is_rejected(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            check_design_file_target("design.toml")
+        self.assertIn(".tren.toml", str(caught.exception))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+# TREN design file. Reopen with: tren open sv_constructs.tren.toml
+name = "sv_constructs"
+top = "sv_constructs"
+frontend = "auto"
+sources = ["sv_constructs.sv"]
+incdirs = []
+slang_flags = []
+yosys_flags = []
+blackboxes = []

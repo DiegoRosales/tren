@@ -7,10 +7,10 @@ root.
 ## Use the cache
 
 `tren open` elaborates a design once and writes the IR to `.cache/tren`. A
-later run with the same manifest and sources uses the cache and does not run
+later run with the same design and sources uses the cache and does not run
 yosys or slang.
 
-An edit to a source, a manifest change, or a new IR schema invalidates the
+An edit to a source, a design file change, or a new IR schema invalidates the
 entry. A corrupt entry is ignored and rebuilt. Read `tren.log` to see a
 `cache hit` or `cache miss` line.
 
@@ -27,20 +27,19 @@ tren open docs/examples/one-file/counter.sv --top counter --refresh
 ```sh
 mkdir -p .cache/one-file
 tren import docs/examples/one-file/counter.sv --top counter \
-    --out .cache/one-file/manifest.json
-tren elaborate .cache/one-file/manifest.json \
+    --out .cache/one-file/design.tren.toml
+tren elaborate .cache/one-file/design.tren.toml \
     --cache .cache/one-file/ir
-tren open .cache/one-file/manifest.json \
+tren open .cache/one-file/design.tren.toml \
     --cache .cache/one-file/ir
 ```
 
-The manifest stores source paths relative to the directory where you ran
-`tren import`. Keep that layout or pass `--root` to `tren elaborate` and
-`tren open`.
+The design file stores source paths relative to itself. Keep that layout when
+you move the file, or pass `--root` to `tren elaborate` and `tren open`.
 
 ## Use a design file
 
-A design file is TOML with the `.tren.toml` suffix. It holds every manifest
+A design file is TOML with the `.tren.toml` suffix. It holds every design
 field: sources, include directories, macros, parameters, top module,
 frontend, tool flags, and black boxes.
 
@@ -94,20 +93,20 @@ As. A typed path with no suffix gets `.tren.toml` appended. An existing file
 asks for a second `enter` before it is overwritten.
 
 A live source add, black-box resolve, or top switch changes the live design
-only. The top line marks `project modified (w to save)` until you press `w` or
-`W`. Opening a JSON manifest and pressing `w` writes it as a `.tren.toml`
-design file.
+only. The opened design file stays unchanged, and the top line marks
+`project modified (w to save)` until you press `w` or `W`.
 
 `--out` applies only to a source target. `tren open <source> --out
 <file>.tren.toml` and `tren import <source> --out <file>.tren.toml` write the
-same file from the command line. `tren open manifest.json --out
-<file>.tren.toml` stops with an error.
+same file from the command line. A directory writes `design.tren.toml` in
+that directory. A path with no suffix gets `.tren.toml` appended. A `.json`
+target stops with an error: JSON manifests are not supported.
 
 Press `ctrl+e` to open the session design file in `$EDITOR`. With no design
 file, TREN writes a temporary `draft.tren.toml` and opens that. A changed
 design file prompts for reload. A bad file or failed backend reload keeps the
 live design and marks `design file changed (ctrl+e)`. A successful reload
-writes the opened JSON manifest and does not rewrite a design file.
+adopts the edited design file and does not rewrite it.
 
 ## Resolve a black box live
 
@@ -127,14 +126,13 @@ Select `memory_top.u_memory`, press `f`, type
 
 TREN elaborates the whole design once. A resolved target is kept at once. A
 target that stays unresolved opens a keep-or-discard prompt. `enter` keeps the
-new source and its warnings. `escape` restores the live design, manifest, and
-warnings.
+new source and its warnings. `escape` restores the live design and warnings.
 
 `f` and `F` refuse an already resolved scope, a user cut, a `(* blackbox *)`
 module, and a rebuild in progress. Without fzf, `F` uses the typed input.
 
-A resolved target writes into an opened JSON manifest. A `.tren.toml` stays
-unchanged until `w` or `W` saves it.
+An opened design file stays unchanged after a resolve. Press `w` or `W` to
+save the live design to it.
 
 ## Switch the top module
 
@@ -167,8 +165,8 @@ rtl/alu.sv
 | `"path with spaces.sv"` | A quoted path. |
 
 The last value wins for a repeated `-G` name. The importer does not follow a
-nested `-f` filelist and warns about options it cannot carry into the
-manifest.
+nested `-f` filelist and warns about options it cannot carry into the design
+file.
 
 ## Override a top-level parameter
 
@@ -188,8 +186,8 @@ A design file records the same value:
 "WIDTH" = "16"
 ```
 
-Open `docs/examples/parameter/design.tren.toml` to use it. The manifest field
-reads `[["WIDTH", "16"]]`. The elaborator passes the override to both
+Open `docs/examples/parameter/design.tren.toml` to use it. The design file
+field reads `"WIDTH" = "16"`. The elaborator passes the override to both
 backends.
 
 ## Generate from a top-level parameter
@@ -216,7 +214,7 @@ No value means `1`: `-D SYNTHESIS` is the same as `-D SYNTHESIS=1`. Repeat
 `-D` for more macros. A repeated name warns; the last value wins.
 
 `docs/examples/define/design.tren.toml` records `TOPW = "16"` in `[defines]`.
-The manifest field reads `[["TOPW", "16"]]`.
+The design file field reads `"TOPW" = "16"`.
 
 ## Use several source directories
 
@@ -225,38 +223,36 @@ tren open docs/examples/multi-dir/design.tren.toml
 tren elaborate docs/examples/multi-dir/design.tren.toml
 ```
 
-`--root` anchors relative manifest paths and is the working directory for the
-backends. A design file resolves its own paths first.
+`--root` anchors relative design-file paths and is the working directory for
+the backends. A design file resolves its own paths first.
 
-## Write a manifest by hand
+## Write a design file by hand
 
-```json
-{
-  "name": "counter",
-  "sources": ["docs/examples/one-file/counter.sv"],
-  "incdirs": ["docs/examples/one-file"],
-  "defines": [],
-  "params": [],
-  "top": "counter",
-  "blackboxes": [],
-  "slang_flags": [
-    "--allow-use-before-declare",
-    "--timescale=1ns/1ps",
-    "-Wno-redefinition"
-  ],
-  "yosys_flags": []
-}
+```toml
+# .cache/one-file/design.tren.toml
+name = "counter"
+top = "counter"
+frontend = "auto"
+sources = ["../../docs/examples/one-file/counter.sv"]
+incdirs = ["../../docs/examples/one-file"]
+slang_flags = [
+  "--allow-use-before-declare",
+  "--timescale=1ns/1ps",
+  "-Wno-redefinition",
+]
+yosys_flags = []
+blackboxes = []
 ```
 
-Save it as `.cache/one-file/manifest.json` and open it:
+Open it:
 
 ```sh
-tren open .cache/one-file/manifest.json --cache .cache/one-file/ir
+tren open .cache/one-file/design.tren.toml --cache .cache/one-file/ir
 ```
 
-The elaborator adds source directories to the incdirs. Keep `slang_flags`
-when Vivado or yosys accepts a construct that slang rejects by default. Set
-`"frontend": "slang"` to force `read_slang`.
+Paths are relative to the design file. The elaborator adds source directories
+to the incdirs. Keep `slang_flags` when Vivado or yosys accepts a construct
+that slang rejects by default. Set `frontend = "slang"` to force `read_slang`.
 
 ## SystemVerilog that `read_verilog` cannot parse
 
@@ -265,7 +261,7 @@ when Vivado or yosys accepts a construct that slang rejects by default. Set
 then falls back to `read_slang`:
 
 ```sh
-tren elaborate tests/sv/sv_constructs.manifest.json
+tren elaborate tests/sv/sv_constructs.tren.toml
 ```
 
 `read_slang` accepts no undeclared module. TREN writes a body-less declaration
@@ -279,8 +275,8 @@ for each missing module beside the IR cache and warns:
 Use `tren stub` to write or inspect the same file:
 
 ```sh
-tren stub tests/sv/missing_rtl.manifest.json
-tren stub tests/sv/missing_rtl.manifest.json --out tests/sv/vendor_stubs.sv
+tren stub tests/sv/missing_rtl.tren.toml
+tren stub tests/sv/missing_rtl.tren.toml --out tests/sv/vendor_stubs.sv
 ```
 
 The stub is a hint: port order follows the instantiation, positional
@@ -335,8 +331,8 @@ A Vitis HLS export is a directory of generated Verilog:
 
 ```sh
 tren import tests/hls_examples/hls/fft_wrapper/rtl_output \
-    --top fft_wrapper --out .cache/hls/fft_wrapper.json
-tren elaborate .cache/hls/fft_wrapper.json
+    --top fft_wrapper --out .cache/hls/fft_wrapper.tren.toml
+tren elaborate .cache/hls/fft_wrapper.tren.toml
 ```
 
 The committed `rtl_output/` exports need no Xilinx install. See the

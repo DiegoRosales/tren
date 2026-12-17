@@ -652,9 +652,7 @@ class PickerPromptTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(inputwidget.value, str(design))
             await pilot.press("enter")
             await pilot.pause()
-        self.assertEqual(
-            self.calls, [(self.root, (".tren.toml", ".json"))]
-        )
+        self.assertEqual(self.calls, [(self.root, (".tren.toml",))])
         self.assertEqual(app.return_value.target, design.resolve())
 
     async def test_ctrl_f_does_nothing_on_the_top_prompt(self) -> None:

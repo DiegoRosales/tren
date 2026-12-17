@@ -361,14 +361,14 @@ class PickPathsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "design.tren.toml").write_text("")
-            (root / "manifest.json").write_text("")
+            (root / "other.toml").write_text("")
             (root / "a.sv").write_text("")
             (root / "notes.txt").write_text("")
             self.assertEqual(
-                path_candidates(root, suffixes=(".tren.toml", ".json")),
+                path_candidates(root, suffixes=(".tren.toml", ".toml")),
                 [
                     (root / "design.tren.toml").resolve(),
-                    (root / "manifest.json").resolve(),
+                    (root / "other.toml").resolve(),
                 ],
             )
 

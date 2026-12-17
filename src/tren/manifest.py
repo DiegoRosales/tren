@@ -1,15 +1,14 @@
 """The design manifest - what TREN elaborates.
 
-A hand-written, checkable-in file (sources/incdirs/defines/params/top/
-blackboxes/frontend). Importers write one; the elaborator consumes one; the
-on-disk cache is keyed by it. Parsed from JSON, losslessly round-trippable.
+A hand-written, checkable-in record (sources/incdirs/defines/params/top/
+blackboxes/frontend). Importers write one into a .tren.toml design file; the
+elaborator consumes one; the on-disk cache is keyed by it.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import dataclass
 
 FRONTENDS = ("auto", "verilog", "slang")
 """yosys frontends the netlist pass can use.
@@ -53,40 +52,6 @@ class Manifest:
             counts[name] = counts.get(name, 0) + 1
         values = self.defines_map()
         return {name: values[name] for name, count in counts.items() if count > 1}
-
-    # ---- JSON ----------------------------------------------------------
-
-    def to_json(self, indent: int = 2) -> str:
-        return json.dumps(asdict(self), indent=indent)
-
-    @classmethod
-    def from_json(cls, text: str) -> Manifest:
-        data = json.loads(text)
-        frontend = data.get("frontend", "auto")
-        if frontend not in FRONTENDS:
-            raise ValueError(
-                f"manifest: frontend must be one of {', '.join(FRONTENDS)}, "
-                f"got {frontend!r}"
-            )
-        return cls(
-            name=data.get("name", "design"),
-            sources=tuple(data.get("sources", ())),
-            incdirs=tuple(data.get("incdirs", ())),
-            defines=tuple(tuple(x) for x in data.get("defines", ())),
-            params=tuple(tuple(x) for x in data.get("params", ())),
-            top=data.get("top", "top"),
-            blackboxes=tuple(data.get("blackboxes", ())),
-            slang_flags=tuple(data.get("slang_flags", ())),
-            yosys_flags=tuple(data.get("yosys_flags", ())),
-            frontend=frontend,
-        )
-
-    def write(self, path: str | Path) -> None:
-        Path(path).write_text(self.to_json())
-
-    @classmethod
-    def read(cls, path: str | Path) -> Manifest:
-        return cls.from_json(Path(path).read_text())
 
     # ---- stable bytes for cache keys -----------------------------------
 

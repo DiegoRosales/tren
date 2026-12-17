@@ -23,9 +23,9 @@ text and `tren open` exits with status 2.
 
 The welcome screen has a start menu and a recent menu. Use `tab` and
 `shift+tab` to switch menus, `j` and `k` to move, and `enter` to open a row.
-The start menu opens a design file or manifest, a single RTL file, or a Vivado
-project. In a path prompt, `ctrl+f` opens an fzf picker. Press `x` in the
-recent menu to forget an entry. The recent list is stored in
+The start menu opens a design file, a single RTL file, or a Vivado project. In
+a path prompt, `ctrl+f` opens an fzf picker. Press `x` in the recent menu to
+forget an entry. The recent list is stored in
 `$XDG_STATE_HOME/tren/recent.json`, or `~/.local/state/tren/recent.json`.
 
 ## Open one source file
@@ -101,11 +101,10 @@ tren open path/to/design.sv --top my_top
 tren open -f path/to/a.sv -f path/to/b.sv --top my_top
 tren open path/to/design.tren.toml
 tren open path/to/project.xpr
-tren open path/to/manifest.json
 ```
 
-Without `--out`, the importer keeps the manifest in memory. A manifest target
-is read as it is.
+Without `--out`, the importer keeps the design in memory. A `.tren.toml`
+design file is read as it is. A `.json` target stops with an error.
 
 ## Use the screen
 

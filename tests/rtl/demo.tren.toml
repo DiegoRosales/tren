@@ -1,0 +1,9 @@
+# TREN design file. Reopen with: tren open demo.tren.toml
+name = "demo"
+top = "top"
+frontend = "auto"
+sources = ["demo.sv"]
+incdirs = []
+slang_flags = []
+yosys_flags = []
+blackboxes = []

@@ -4,26 +4,26 @@ Commands:
 
     import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--out PATH] [--name NAME] [--top TOP]
-                emit a design manifest for a .f filelist, a .sv file, a
-                directory of sources, or an explicit -f list (tren.importer)
-    elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
+                emit a .tren.toml design file for a .f filelist, a .sv file,
+                a directory of sources, or an explicit -f list (tren.importer)
+    elaborate <design-file> [--root DIR] [--cache DIR] [--refresh]
                 [--error-log PATH] [--frontend auto|verilog|slang]
                 [--log PATH | --nolog] [--enable-log-ts]
-                elaborate a manifest (JSON or .tren.toml) into the TREN IR
+                elaborate a .tren.toml design file into the TREN IR
                 (tren.elaborate)
     open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
-                import the target (or the -f list) unless it is a manifest
-                or a design file, elaborate it and open the TUI (tren.bringup)
+                import the target (or the -f list) unless it is a .tren.toml
+                design file, elaborate it and open the TUI (tren.bringup)
     config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template (tren.config)
-    stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
+    stub <design-file> [--root DIR] [--out PATH] [--error-log PATH]
                 [--log PATH | --nolog] [--enable-log-ts]
-                write the black-box declarations inferred for a manifest
-                (JSON or .tren.toml) whose source set does not declare a
-                module (tren.stubs)
+                write the black-box declarations inferred for a .tren.toml
+                design file whose source set does not declare a module
+                (tren.stubs)
 
 Options:
 
@@ -277,24 +277,23 @@ options:
 commands:
   import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--out PATH] [--name NAME] [--top TOP]
-                emit a design manifest for a .f filelist, a .sv file, a
-                directory of sources, or an explicit -f list
-  elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
+                emit a .tren.toml design file for a .f filelist, a .sv file,
+                a directory of sources, or an explicit -f list
+  elaborate <design-file> [--root DIR] [--cache DIR] [--refresh]
                 [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
-                elaborate a manifest (JSON or .tren.toml) into the TREN IR
+                elaborate a .tren.toml design file into the TREN IR
   open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                 [--root DIR] [--cache DIR] [--refresh] [--out PATH]
                 [--error-log PATH] [--log PATH | --nolog] [--enable-log-ts]
-                import the target (or the -f list) unless it is a manifest
-                or a design file, elaborate it and open the TUI
+                import the target (or the -f list) unless it is a .tren.toml
+                design file, elaborate it and open the TUI
   config [show|export] [--out PATH]
                 show the effective settings with their origins, or export a
                 complete TOML template
-  stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
+  stub <design-file> [--root DIR] [--out PATH] [--error-log PATH]
                 [--log PATH | --nolog] [--enable-log-ts]
-                write the black-box declarations inferred for a manifest
-                (JSON or .tren.toml) whose source set does not declare a
-                module
+                write the black-box declarations inferred for a .tren.toml
+                design file whose source set does not declare a module
 
 debug flags:
   --debug-config

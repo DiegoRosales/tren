@@ -9,10 +9,10 @@ program disagree, the program is correct.
 | Command | Purpose |
 |---|---|
 | `tren` | With no command in a terminal, open the welcome screen. Without a terminal, print the usage text. |
-| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a manifest or a design file, elaborate it, and open the TUI. With no target in a terminal, open the welcome screen. |
-| `tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Write a design manifest, or a design file with `--out <name>.tren.toml`. Do not open the TUI. |
-| `tren elaborate <manifest>` | Build the IR from a manifest (JSON or `.tren.toml`) and print a summary. Do not open the TUI. |
-| `tren stub <manifest>` | Write the black-box declarations inferred for a manifest (JSON or `.tren.toml`). |
+| `tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Import the target (or the `-f` file list) unless it is a design file, elaborate it, and open the TUI. With no target in a terminal, open the welcome screen. |
+| `tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...` | Write a `.tren.toml` design file. Do not open the TUI. |
+| `tren elaborate <design-file>` | Build the IR from a `.tren.toml` design file and print a summary. Do not open the TUI. |
+| `tren stub <design-file>` | Write the black-box declarations inferred for a `.tren.toml` design file. |
 | `tren config` | Show the effective configuration. |
 | `tren config export` | Write a complete TOML template. |
 
@@ -34,8 +34,8 @@ target, `--out`, `--name`, `--top`, `-D`, `-G`, and `--format` do not apply.
 
 The welcome screen has a start menu and a recent menu. `tab` and `shift+tab`
 switch menus. `j`/`k` and the arrow keys move inside the active menu, and
-`enter` opens the highlighted row. The start menu opens a design file or
-manifest, a single RTL file, or a Vivado project.
+`enter` opens the highlighted row. The start menu opens a `.tren.toml` design
+file, a single RTL file, or a Vivado project.
 
 | Key | Effect |
 |---|---|
@@ -78,14 +78,14 @@ tren open [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                    [--top TOP] [--format auto|f|vivado]
 ```
 
-`<target>` is a JSON manifest, a `.tren.toml` design file, a `.f` filelist, a
-single `.sv` or `.v` file, a source directory, or a Vivado `.xpr`. Give a
-target or at least one `-f`/`--file`, not both. `--root` anchors stored paths
-and tool calls. A design file's `root` key replaces that anchor and moves the
-session to that directory. The run log, error log, `--out`, and cache resolve
-from the invocation directory. A directory with one design file uses that
-file; more than one design file, or a design file and a `.f` filelist, stop
-with an error.
+`<target>` is a `.tren.toml` design file, a `.f` filelist, a single `.sv` or
+`.v` file, a source directory, or a Vivado `.xpr`. A `.json` target stops with
+an error. Give a target or at least one `-f`/`--file`, not both. `--root`
+anchors stored paths and tool calls. A design file's `root` key replaces that
+anchor and moves the session to that directory. The run log, error log,
+`--out`, and cache resolve from the invocation directory. A directory with one
+design file uses that file, even when a `.f` filelist is also present. More
+than one design file stops with an error.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -95,19 +95,19 @@ with an error.
 | `--root DIR` | current directory | Anchor for stored relative paths and backend tools. A design file's `root` key wins. |
 | `--cache DIR` | `cache.dir` | IR cache directory. A relative path resolves from the invocation directory. |
 | `--refresh` | off | Rebuild the IR even when the cache has an entry. |
-| `--out PATH` | none | Write the imported manifest. A `.tren.toml` name writes a design file. An existing directory receives `PATH/manifest.json`. |
+| `--out PATH` | none | Write the imported design to a `.tren.toml` file. A directory receives `PATH/design.tren.toml`. A path with no suffix gets `.tren.toml`. A `.json` name stops with an error. |
 | `--error-log PATH` | `tren_error.log` | Write the full failure details and warnings here. |
 | `--log PATH` | `tren.log` | Write the run log here. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
 | `--enable-log-ts` | off | Prefix each run log line with a timestamp. |
-| `--name NAME` | target or Vivado project name | Design name in the manifest. |
+| `--name NAME` | target or Vivado project name | Design name in the design file. |
 | `--top TOP` | `top`, or the Vivado `TopModule` | Top module. |
 | `--format FORMAT` | `auto` | Importer: `auto`, `f`, or `vivado`. It does not apply with `-f`. |
 
 `--out`, `--name`, `--top`, `--define`, `--param`, and `--format` apply only
-to a source target. Without `--out`, the manifest stays in memory. A manifest
-or design file target is read as it is. A single file target with no `--top`
-uses `top`; the session does not open when no module has that name.
+to a source target. Without `--out`, the design stays in memory. A design file
+target is read as it is. A single file target with no `--top` uses `top`; the
+session does not open when no module has that name.
 
 The explorer adds sources with `a`, `A`, `f`, and `F`. Press `t` to switch the
 top module. Press `w` or `W` to save a design file. See
@@ -123,32 +123,35 @@ tren import [<target>] [-f PATH]... [-D NAME[=VALUE]]... [-G NAME=VALUE]...
                      [--format auto|f|vivado]
 ```
 
-`tren import` writes a manifest and exits. It does not elaborate or open the
-TUI. Give a target or at least one `-f`/`--file`, not both.
+`tren import` writes a `.tren.toml` design file and exits. It does not
+elaborate or open the TUI. Give a target or at least one `-f`/`--file`, not
+both.
 
 | Option | Default | Effect |
 |---|---|---|
 | `-f`, `--file PATH` | none | Add a source file. Repeat for more files. The list replaces the target. |
 | `-D`, `--define NAME[=VALUE]` | none | Define a macro. No value means `1`. A repeated name warns; the last value wins. |
 | `-G`, `--param NAME=VALUE` | none | Override a top-level parameter. A repeated name warns; the last value wins. |
-| `--out PATH` | target directory | Manifest file path. A `.tren.toml` name writes a design file. |
-| `--name NAME` | target or Vivado project name | Design name in the manifest. |
+| `--out PATH` | `design.tren.toml` in the target directory | Write the design file here. A directory receives `PATH/design.tren.toml`. A path with no suffix gets `.tren.toml`. A `.json` name stops with an error. |
+| `--name NAME` | target or Vivado project name | Design name in the design file. |
 | `--top TOP` | `top`, or the Vivado `TopModule` | Top module. |
 | `--format FORMAT` | `auto` | Importer: `auto`, `f`, or `vivado`. It does not apply with `-f`. |
 
-Paths are stored relative to the current directory. With `-f`, the source
-order is kept and source directories become incdirs. Importer warnings go to
-standard error. Target rules:
+Paths are stored relative to the design file. With `-f`, the source order is
+kept and source directories become incdirs. Importer warnings go to standard
+error. The importer merges duplicate defines and parameters and warns. Target
+rules:
 
 - A `.tren.toml` target is a design file, or the project configuration file
-  when the name is bare.
+  when the name is bare. `tren import` refuses a design file target.
+- A `.json` target stops with an error: JSON manifests are not supported.
 - A `.f` filelist uses the filelist grammar and resolves paths from the
   filelist directory. It accepts `-G NAME=VALUE`.
 - A single `.sv` or `.v` file becomes one source.
+- A directory with one design file uses that file, even when a `.f` filelist
+  is also present. More than one design file stops with an error.
 - A directory with one `.f` file uses that filelist. More than one stops with
   an error.
-- A directory with one design file uses that file. A directory with a design
-  file and a `.f` filelist stops with an error.
 - A directory without a `.f` file or design file is scanned for `*.sv` and
   `*.v` files.
 - A target that is an `.xpr`, or a directory that contains an `.xpr`, selects
@@ -158,12 +161,12 @@ standard error. Target rules:
 ## `tren elaborate`
 
 ```text
-tren elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
+tren elaborate <design-file> [--root DIR] [--cache DIR] [--refresh]
                            [--error-log PATH] [--log PATH | --nolog]
                            [--enable-log-ts] [--frontend auto|verilog|slang]
 ```
 
-`<manifest>` is a JSON manifest or a `.tren.toml` design file.
+`<design-file>` is a `.tren.toml` design file.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -174,7 +177,7 @@ tren elaborate <manifest> [--root DIR] [--cache DIR] [--refresh]
 | `--log PATH` | `tren.log` | Write the run log here. |
 | `--nolog` | off | Write no run log. Give it or `--log`, not both. |
 | `--enable-log-ts` | off | Prefix each run log line with a timestamp. |
-| `--frontend` | manifest's `frontend` | yosys frontend for the netlist pass. `auto` tries `read_verilog`, then `read_slang`. `verilog` and `slang` never fall back. |
+| `--frontend` | design file's `frontend` | yosys frontend for the netlist pass. `auto` tries `read_verilog`, then `read_slang`. `verilog` and `slang` never fall back. |
 
 The command runs yosys, `slang-hier`, and `slang --ast-json`, then prints the
 scope, connectivity, and boundary counts. See
@@ -183,11 +186,11 @@ scope, connectivity, and boundary counts. See
 ## `tren stub`
 
 ```text
-tren stub <manifest> [--root DIR] [--out PATH] [--error-log PATH]
+tren stub <design-file> [--root DIR] [--out PATH] [--error-log PATH]
                       [--log PATH | --nolog] [--enable-log-ts]
 ```
 
-`<manifest>` is a JSON manifest or a `.tren.toml` design file.
+`<design-file>` is a `.tren.toml` design file.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -264,22 +267,20 @@ warning and leaves the run unlogged. See
 | `TREN_USER_CONFIG` | Override the user configuration path. |
 | `TREN_PROJECT_CONFIG` | Override the project configuration path. |
 
-## Manifest fields
+## Design file fields
 
-The manifest is a JSON file. Every path is relative to `--root`, or to the
-current directory when `--root` is absent. A `.tren.toml` design file holds
-the same fields in TOML. The field names stay the same, except that `defines`
-and `params` become tables of string to string. Its paths are relative to the
-design file, or to the directory its optional `root` key names.
+A design file is TOML with the `.tren.toml` suffix. Its paths are relative to
+the design file, or to the directory its optional `root` key names. The bare
+`.tren.toml` name is the project configuration file, not a design file.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | Design name. |
-| `root` | string | Optional root directory for relative `sources` and `incdirs` (design file only). |
+| `root` | string | Optional root directory for relative `sources` and `incdirs`. |
 | `sources` | list of strings | Source files. |
 | `incdirs` | list of strings | Include directories. |
-| `defines` | list of pairs | Preprocessor defines as `[name, value]`. The last value wins. |
-| `params` | list of pairs | Top-level parameter overrides as `[name, value]`. The last value wins. |
+| `defines` | table of strings | Preprocessor defines. The importer merges duplicates with a warning before it writes. |
+| `params` | table of strings | Top-level parameter overrides. The importer merges duplicates with a warning before it writes. |
 | `top` | string | Top module. |
 | `blackboxes` | list of strings | Reserved black-box entries. Leave empty. |
 | `slang_flags` | list of strings | Extra arguments for `slang-hier`, `slang --ast-json`, and yosys `read_slang`. |

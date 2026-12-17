@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tren.cache import IrCache  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
 from tren.ir import Design, Instance, Net, Param, Port, Scope  # noqa: E402
-from tren.manifest import Manifest  # noqa: E402
+from tren.designfile import load_manifest  # noqa: E402
 from tren.tui import TrenApp  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -140,7 +140,9 @@ async def main() -> None:
         return orig_run(cmd, cwd)
 
     E._run = counting
-    manifest = Manifest.read(REPO / "tests" / "rtl" / "demo.manifest.json")
+    manifest = load_manifest(
+        REPO / "tests" / "rtl" / "demo.tren.toml", root=REPO
+    )
     with tempfile.TemporaryDirectory(prefix="tren-profile-cache-") as td:
         cache = IrCache(Path(td) / "cache", root=REPO)
         t_cold = time.perf_counter()

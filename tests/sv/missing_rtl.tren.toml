@@ -1,0 +1,9 @@
+# TREN design file. Reopen with: tren open missing_rtl.tren.toml
+name = "missing_rtl"
+top = "missing_rtl"
+frontend = "auto"
+sources = ["missing_rtl.sv"]
+incdirs = []
+slang_flags = []
+yosys_flags = []
+blackboxes = []

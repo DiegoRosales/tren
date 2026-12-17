@@ -48,4 +48,4 @@ jobs:
       # auto-follow, d/L trace with hierarchy crossing, black boxes and user
       # cuts. Possible on a stock runner because the RTL is tracked in git.
       - name: UI drive (real IR)
-        run: nix develop .#default -c python test_drive.py --manifest tests/rtl/demo.manifest.json
+        run: nix develop .#default -c python test_drive.py --manifest tests/rtl/demo.tren.toml

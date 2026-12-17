@@ -2,9 +2,8 @@
 
 ``tren`` and ``tren open`` with no target start this screen when both stdin
 and stdout are terminals. It shows two menus. The first menu holds the three
-ways to start a session: a TREN design file or JSON manifest, one RTL file,
-and a Vivado project. The second menu holds the recent projects, newest
-first.
+ways to start a session: a TREN design file, one RTL file, and a Vivado
+project. The second menu holds the recent projects, newest first.
 
 The app returns a :class:`LaunchRequest` for the caller to load, or ``None``
 when the user quits. It stays separate from ``TrenApp``: the explorer owns a
@@ -121,10 +120,10 @@ class LaunchRequest:
     def from_entry(cls, entry: RecentEntry) -> LaunchRequest:
         """Build the request that reopens a recent entry.
 
-        A design file or a JSON manifest carries its own top module, name,
-        defines and parameters, so the request must not send them back:
-        ``load_target`` rejects those options for such a target. This also
-        repairs an entry that an older build stored with them.
+        A design file carries its own top module, name, defines and
+        parameters, so the request must not send them back: ``load_target``
+        rejects those options for such a target. This also repairs an entry
+        that an older build stored with them.
         """
         # bringup imports this module, so import it inside the method.
         from .bringup import is_manifest_target
@@ -158,7 +157,7 @@ class Action:
 ACTIONS: tuple[Action, ...] = (
     Action(
         "design",
-        "Open a TREN design file (.tren.toml) or JSON manifest",
+        "Open a TREN design file (.tren.toml)",
         "auto",
     ),
     Action("rtl", "Open a single RTL file", "auto"),
@@ -566,7 +565,7 @@ class WelcomeApp(App[LaunchRequest | None]):
         suffixes = {
             "vivado": (".xpr",),
             "rtl": (".sv", ".v"),
-            "design": (".tren.toml", ".json"),
+            "design": (".tren.toml",),
         }.get(action_id, ())
         if action_id == "rtl":
             self.push_screen(
@@ -578,7 +577,7 @@ class WelcomeApp(App[LaunchRequest | None]):
             return
         placeholder = {
             "vivado": "project.xpr or project dir",
-            "design": "design.tren.toml or manifest.json",
+            "design": "design.tren.toml",
         }.get(action_id, "path")
         self.push_screen(
             PromptScreen(

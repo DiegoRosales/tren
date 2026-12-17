@@ -342,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "manifest",
         type=Path,
-        help="manifest JSON or .tren.toml design file",
+        help=".tren.toml design file",
     )
     parser.add_argument(
         "--root", type=Path, default=Path.cwd(),

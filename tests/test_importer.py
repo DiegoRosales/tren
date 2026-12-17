@@ -371,25 +371,95 @@ class ResolveSourceTests(unittest.TestCase):
 
 
 class ImportCliFileListTests(unittest.TestCase):
-    def test_cli_writes_manifest_from_file_option(self) -> None:
+    def test_cli_writes_a_design_file_from_file_option(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             a, b = root / "a.sv", root / "b.sv"
             a.write_text("")
             b.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
                 code = importer_main(
                     ["-f", str(a), "-f", str(b), "--out", str(out), "--top", "dut"]
                 )
             self.assertEqual(code, 0)
-            written = Manifest.read(out)
-            self.assertEqual(len(written.sources), 2)
-            self.assertTrue(written.sources[0].endswith("a.sv"))
-            self.assertTrue(written.sources[1].endswith("b.sv"))
+            written = read_design_file(out, root=root)
+            self.assertEqual(written.sources, ("a.sv", "b.sv"))
             self.assertEqual(written.top, "dut")
             self.assertIn("format=files", stdout.getvalue())
+
+    def test_cli_writes_the_default_design_file_for_a_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "rtl"
+            target.mkdir()
+            (target / "top.sv").write_text("module top; endmodule\n")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = importer_main([str(target), "--top", "top"])
+            self.assertEqual(code, 0)
+            out = target / "design.tren.toml"
+            self.assertTrue(out.is_file())
+            written = read_design_file(out, root=target)
+            self.assertEqual(written.sources, ("top.sv",))
+
+    def test_cli_writes_the_default_design_file_for_a_filelist_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "rtl"
+            target.mkdir()
+            (target / "top.sv").write_text("module top; endmodule\n")
+            (target / "sources.f").write_text("top.sv\n")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = importer_main([str(target), "--top", "top"])
+            self.assertEqual(code, 0)
+            out = target / "design.tren.toml"
+            self.assertTrue(out.is_file())
+            self.assertEqual(
+                import_manifest(target, root=root).sources, ("rtl/top.sv",)
+            )
+
+    def test_cli_writes_the_default_design_file_in_an_out_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "a.sv"
+            source.write_text("")
+            out_dir = root / "build"
+            out_dir.mkdir()
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = importer_main(
+                    [str(source), "--out", str(out_dir), "--top", "dut"]
+                )
+            self.assertEqual(code, 0)
+            out = out_dir / "design.tren.toml"
+            self.assertTrue(out.is_file())
+            self.assertEqual(read_design_file(out, root=root).top, "dut")
+
+    def test_cli_rejects_a_json_out(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "a.sv"
+            source.write_text("")
+            out = root / "design.json"
+            stderr = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code = importer_main([str(source), "--out", str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn(str(out), stderr.getvalue())
+            self.assertIn("JSON manifests are not supported", stderr.getvalue())
+            self.assertFalse(out.exists())
+
+    def test_cli_rejects_a_json_target(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "manifest.json"
+            target.write_text("{}")
+            stderr = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                code = importer_main([str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn(str(target), stderr.getvalue())
+            self.assertIn("JSON manifests are not supported", stderr.getvalue())
 
     def test_cli_writes_a_design_file_for_a_tren_toml_out(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -434,7 +504,7 @@ class ImportCliFileListTests(unittest.TestCase):
                 code = importer_main([str(target)])
             self.assertEqual(code, 2)
             self.assertIn("tren open", stderr.getvalue())
-            self.assertFalse((root / "manifest.json").exists())
+            self.assertEqual(target.read_text(), 'sources = ["a.sv"]\n')
 
     def test_cli_rejects_overrides_for_a_design_file_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -449,14 +519,17 @@ class ImportCliFileListTests(unittest.TestCase):
                 code = importer_main([str(target), "--top", "other"])
             self.assertEqual(code, 2)
             self.assertIn("only apply when importing", stderr.getvalue())
-            self.assertFalse((target / "manifest.json").exists())
+            self.assertEqual(
+                sorted(p.name for p in target.iterdir()),
+                ["design.tren.toml"],
+            )
 
     def test_cli_warns_about_a_missing_file_and_keeps_the_rest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             present = root / "present.sv"
             present.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stderr = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
                 code = importer_main(
@@ -464,9 +537,8 @@ class ImportCliFileListTests(unittest.TestCase):
                      "--out", str(out)]
                 )
             self.assertEqual(code, 0)
-            written = Manifest.read(out)
-            self.assertEqual(len(written.sources), 1)
-            self.assertTrue(written.sources[0].endswith("present.sv"))
+            written = read_design_file(out, root=root)
+            self.assertEqual(written.sources, ("present.sv",))
             self.assertIn("skipping missing source file", stderr.getvalue())
 
     def test_cli_reports_all_missing_sources_without_a_traceback(self) -> None:
@@ -476,7 +548,7 @@ class ImportCliFileListTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
                 code = importer_main(
                     ["-f", str(root / "missing.sv"),
-                     "--out", str(root / "design.json")]
+                     "--out", str(root / "design.tren.toml")]
                 )
             self.assertEqual(code, 2)
             self.assertIn("no source files remain", stderr.getvalue())
@@ -500,14 +572,16 @@ class ImportCliFileListTests(unittest.TestCase):
             root = Path(td)
             source = root / "a.sv"
             source.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
                 code = importer_main(
                     ["-f", str(source), "-G", "WIDTH=16", "--out", str(out)]
                 )
             self.assertEqual(code, 0)
-            self.assertEqual(Manifest.read(out).params, (("WIDTH", "16"),))
+            self.assertEqual(
+                read_design_file(out, root=root).params, (("WIDTH", "16"),)
+            )
             self.assertIn("param WIDTH=16", stdout.getvalue())
 
     def test_cli_writes_defines(self) -> None:
@@ -515,7 +589,7 @@ class ImportCliFileListTests(unittest.TestCase):
             root = Path(td)
             source = root / "a.sv"
             source.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stdout = io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
                 code = importer_main(
@@ -524,7 +598,7 @@ class ImportCliFileListTests(unittest.TestCase):
                 )
             self.assertEqual(code, 0)
             self.assertEqual(
-                Manifest.read(out).defines,
+                read_design_file(out, root=root).defines,
                 (("SYNTHESIS", "1"), ("WIDTH", "16")),
             )
             self.assertIn("define SYNTHESIS=1", stdout.getvalue())
@@ -535,7 +609,7 @@ class ImportCliFileListTests(unittest.TestCase):
             root = Path(td)
             source = root / "a.sv"
             source.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stderr = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
                 code = importer_main(
@@ -543,7 +617,9 @@ class ImportCliFileListTests(unittest.TestCase):
                      "--out", str(out)]
                 )
             self.assertEqual(code, 0)
-            self.assertEqual(Manifest.read(out).defines, (("FOO", "2"),))
+            self.assertEqual(
+                read_design_file(out, root=root).defines, (("FOO", "2"),)
+            )
             self.assertIn("macro FOO is defined more than once", stderr.getvalue())
 
     def test_cli_rejects_a_malformed_define(self) -> None:
@@ -556,7 +632,7 @@ class ImportCliFileListTests(unittest.TestCase):
             root = Path(td)
             source = root / "a.sv"
             source.write_text("")
-            out = root / "design.json"
+            out = root / "design.tren.toml"
             stderr = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
                 code = importer_main(
@@ -564,7 +640,9 @@ class ImportCliFileListTests(unittest.TestCase):
                      "--out", str(out)]
                 )
             self.assertEqual(code, 0)
-            self.assertEqual(Manifest.read(out).params, (("WIDTH", "16"),))
+            self.assertEqual(
+                read_design_file(out, root=root).params, (("WIDTH", "16"),)
+            )
             self.assertIn("defined more than once", stderr.getvalue())
 
     def test_cli_rejects_a_malformed_parameter(self) -> None:
@@ -670,19 +748,14 @@ class ImportManifestTests(unittest.TestCase):
         self.assertIn("b.tren.toml", message)
         self.assertIn("pass one explicitly", message)
 
-    def test_dir_with_a_design_file_and_a_filelist_raises(self) -> None:
+    def test_dir_with_a_design_file_and_a_filelist_uses_the_design_file(self) -> None:
         _, root = self._tree()
         (root / "rtl" / "design.tren.toml").write_text(
             'sources = ["top.sv"]\n'
         )
-        (root / "rtl" / "list.f").write_text("top.sv\n")
-        with self.assertRaises(ValueError) as caught:
-            import_manifest(root / "rtl", root=root)
-        message = str(caught.exception)
-        self.assertIn("design file and a filelist", message)
-        self.assertIn("design.tren.toml", message)
-        self.assertIn("list.f", message)
-        self.assertIn("pass one explicitly", message)
+        (root / "rtl" / "list.f").write_text("sub/leaf.sv\n")
+        m = import_manifest(root / "rtl", root=root)
+        self.assertEqual(m.sources, ("rtl/top.sv",))
 
     def test_dir_with_only_the_bare_config_file_still_scans(self) -> None:
         _, root = self._tree()
@@ -779,10 +852,11 @@ class ImportManifestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_manifest(root / "rtl", root=root)
 
-    def test_json_roundtrip_via_manifest(self) -> None:
+    def test_design_file_roundtrip(self) -> None:
         _, root = self._tree()
         m = import_manifest(root / "rtl", root=root)
-        self.assertEqual(m.sources, m.from_json(m.to_json()).sources)
+        path = write_design_file(m, root / "design.tren.toml", root)
+        self.assertEqual(read_design_file(path, root=root), m)
 
     def test_missing_target_raises(self) -> None:
         with self.assertRaises(FileNotFoundError):
@@ -799,8 +873,14 @@ class ImportManifestTests(unittest.TestCase):
                 self.assertIn("--allow-use-before-declare", m.slang_flags)
                 self.assertIn("--timescale=1ns/1ps", m.slang_flags)
                 self.assertIn("-Wno-redefinition", m.slang_flags)
-                # survives the manifest roundtrip the elaborator reads
-                self.assertEqual(m.from_json(m.to_json()).slang_flags, m.slang_flags)
+                # survives the design file roundtrip the elaborator reads
+                path = write_design_file(
+                    m, root / "design.tren.toml", root
+                )
+                self.assertEqual(
+                    read_design_file(path, root=root).slang_flags,
+                    m.slang_flags,
+                )
 
 
 if __name__ == "__main__":

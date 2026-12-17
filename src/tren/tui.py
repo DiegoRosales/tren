@@ -1089,6 +1089,13 @@ class DesignFileScreen(ModalScreen[Path | None]):
             )
             self.app.bell()
             return
+        if path.suffix.lower() == ".json":
+            self.noticelabel.update(
+                f"JSON manifests are not supported; name the file with "
+                f"{DESIGN_SUFFIX}"
+            )
+            self.app.bell()
+            return
         if not is_design_file(path):
             self.noticelabel.update(f"name the file with {DESIGN_SUFFIX}")
             self.app.bell()
@@ -1156,7 +1163,7 @@ class DesignReloadScreen(ModalScreen[bool]):
 class ResolveKeepScreen(ModalScreen[bool]):
     """Ask whether to keep the added files that did not resolve the target.
 
-    Enter keeps the files and writes the candidate manifest. Escape discards
+    Enter keeps the files and applies the candidate design. Escape discards
     them, so the live design and manifest stay. The screen has no Input, so
     the app stops the other keys while it is open: a navigation key must not
     act on the tree behind the question. Only enter, escape and the system
@@ -1185,7 +1192,7 @@ class ResolveKeepScreen(ModalScreen[bool]):
                 id="resolve-message",
             )
             yield Label(
-                f"enter: keep the {noun} and write the manifest; "
+                f"enter: keep the {noun} and apply the change; "
                 f"escape: discard the {noun} and keep the design unchanged",
                 id="resolve-hint",
             )
@@ -1475,7 +1482,6 @@ class TrenApp(App[None]):
         settings: Config | None = None,
         *,
         manifest: Manifest | None = None,
-        manifest_path: Path | None = None,
         design_path: Path | None = None,
         design_root: Path | None = None,
         cache: Path | None = None,
@@ -1496,9 +1502,6 @@ class TrenApp(App[None]):
                 design=design,
                 root=self.root,
                 cache=Path(settings.cache_dir) if cache is None else Path(cache),
-                manifest_path=(
-                    None if manifest_path is None else Path(manifest_path)
-                ),
                 design_path=(
                     None if design_path is None else Path(design_path)
                 ),
@@ -4051,7 +4054,6 @@ class TrenApp(App[None]):
             target = design.scope(path)
             if target is not None and not target.unresolved:
                 self.set_design(design, manifest=manifest)
-                self._write_json_manifest(manifest)
                 self._select_path(path)
                 self.notify(
                     f"resolved {module}",
@@ -4157,7 +4159,6 @@ class TrenApp(App[None]):
                 path for path in self._user_cut if path not in scope_names
             )
             self._user_cut.difference_update(dropped)
-            self._write_json_manifest(manifest)
             self._select_path(design.top)
             self._update_title()
             self._refresh_status()
@@ -4519,9 +4520,7 @@ class TrenApp(App[None]):
             manifest: Manifest, design: Design, warnings: list[str]
         ) -> bool:
             self.set_design(design, manifest=manifest)
-            # The edit is already in the design file, and a draft is
-            # discarded. Only the JSON manifest needs a write.
-            self._write_json_manifest(manifest)
+            # The edit is already in the design file.
             if ephemeral:
                 self._discard_draft()
                 self.design_out_of_sync = False
@@ -4597,7 +4596,6 @@ class TrenApp(App[None]):
             manifest: Manifest, design: Design, warnings: list[str]
         ) -> bool:
             self.set_design(design, manifest=manifest)
-            self._write_json_manifest(manifest)
             resolved = before - _unresolved_scopes(design)
             if resolved:
                 self.notify(
@@ -4646,7 +4644,6 @@ class TrenApp(App[None]):
             )
             return
         self.set_design(candidate_design, manifest=candidate)
-        self._write_json_manifest(candidate)
         self._select_path(path)
         self._publish_warnings(warnings)
         self._refresh_status()
@@ -4657,34 +4654,6 @@ class TrenApp(App[None]):
             timeout=8,
             markup=False,
         )
-
-    def _write_json_manifest(self, manifest: Manifest) -> None:
-        """Write the manifest to the JSON manifest the session opened.
-
-        A live change mirrors into a JSON manifest, because its format has no
-        comments or layout to preserve. A design file is never written here:
-        the status line marks the project modified until w writes it. A
-        session with no JSON manifest leaves its files untouched. A write
-        failure is reported but does not undo the design.
-        """
-        project = self.project
-        if project is None or project.manifest_path is None:
-            return
-        try:
-            manifest.write(project.manifest_path)
-        except OSError as exc:
-            self.notify(
-                f"could not write {project.manifest_path}: {exc}",
-                title="manifest not saved",
-                severity="error",
-                timeout=8,
-                markup=False,
-            )
-            log.error(
-                f"manifest write failed: {project.manifest_path}: {exc}"
-            )
-        else:
-            log.note(f"manifest written: {project.manifest_path}")
 
     def _modal_open(self) -> bool:
         """A TREN modal owns the screen: the cheatsheet, a form or a question."""
@@ -5283,17 +5252,17 @@ class TrenApp(App[None]):
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python -m tren.tui` - open the demo fixture or a manifest, no backends.
+    """`python -m tren.tui` - open the demo fixture or a design file.
 
-    A developer path for the bundled fixture IR and for a manifest that is
-    already elaborated. Users open a design with `tren open`.
+    A developer path for the bundled fixture IR and for a `.tren.toml` design
+    file that is already elaborated. Users open a design with `tren open`.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--manifest",
         type=Path,
         help=(
-            "elaborate this manifest or design file instead of the demo "
+            "elaborate this .tren.toml design file instead of the demo "
             "fixture"
         ),
     )

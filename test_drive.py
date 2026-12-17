@@ -1,7 +1,7 @@
 """Headless driving tests for tren.tui using textual's Pilot.
 
 Run:  nix develop . -c python test_drive.py                  # fixture path
-      nix develop . -c python test_drive.py --manifest tests/rtl/demo.manifest.json
+      nix develop . -c python test_drive.py --manifest tests/rtl/demo.tren.toml
                                                              # real IR + file source
 
 Default: drives the fixture-loaded IR tree + source spans and the
@@ -24,6 +24,7 @@ from textual.command import CommandPalette  # noqa: E402
 from textual.widgets import Input, OptionList, Static  # noqa: E402
 
 from tren.config import Config  # noqa: E402
+from tren.designfile import load_manifest  # noqa: E402
 from tren.elaborate import elaborate  # noqa: E402
 from tren.manifest import Manifest  # noqa: E402
 from tren.tui import (  # noqa: E402
@@ -696,7 +697,7 @@ async def drive_unreadable_src() -> None:
 
 async def drive_real(root: Path, manifest_path: Path) -> None:
     """Real IR, source pane loads the actual RTL file, auto-follow."""
-    design = elaborate(Manifest.read(root / manifest_path), root)
+    design = elaborate(load_manifest(root / manifest_path, root=root), root)
     app = TrenApp(design, root=root, settings=Config(yank_provider="osc52"))
     async with app.run_test(size=(110, 32)) as pilot:
         source: Static = app.query_one("#source")
@@ -1439,7 +1440,8 @@ async def drive_generate(root: Path) -> None:
     the instantiation for a leaf under it.
     """
     design = elaborate(
-        Manifest.read(root / "tests" / "rtl" / "generate.manifest.json"), root
+        load_manifest(root / "tests" / "rtl" / "generate.tren.toml", root=root),
+        root,
     )
     app = TrenApp(design, root=root, settings=Config(yank_provider="osc52"))
     async with app.run_test(size=(110, 32)) as pilot:
@@ -1649,7 +1651,7 @@ async def main(argv: list[str] | None = None) -> None:
         "--manifest",
         type=Path,
         default=None,
-        help="elaborate this manifest (real-file source pane) instead of the fixture",
+        help="elaborate this .tren.toml design file (real-file source pane) instead of the fixture",
     )
     args = parser.parse_args(argv)
     root = Path.cwd()

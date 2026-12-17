@@ -1,4 +1,4 @@
-"""The TREN design file: a TOML manifest that `tren open` reopens.
+"""The TREN design file: the `.tren.toml` file that `tren open` reopens.
 
 The file holds every `Manifest` field plus the optional `root` key. The key
 names the directory that the relative `sources` and `incdirs` entries
@@ -7,7 +7,7 @@ design and its file survive a move together. A relative `root` value
 resolves from the design file. A session-only temporary draft is the
 exception: its paths are relative to the session root, because the draft does
 not move with the design. Paths in memory are relative to the session root,
-the same anchor a JSON manifest uses.
+the same anchor the elaborator uses.
 
 The read and the write are lossless when the caller passes the file's root
 to `write_design_file` as ``design_root``. Without that argument the write
@@ -28,6 +28,7 @@ from pathlib import Path
 from .manifest import FRONTENDS, Manifest
 
 DESIGN_SUFFIX = ".tren.toml"
+DEFAULT_DESIGN_NAME = "design" + DESIGN_SUFFIX
 
 
 @dataclass(frozen=True)
@@ -434,11 +435,12 @@ def write_design_file(
     return target
 
 
-def load_manifest(path: str | Path, *, root: str | Path) -> Manifest:
-    """Read a design file, or a JSON manifest for any other name.
+def check_design_file_target(path: str | Path) -> None:
+    """Raise ValueError when ``path`` is not a named design file.
 
-    The bare ``.tren.toml`` name raises ValueError: it is the project
-    configuration file, not a design file.
+    The bare ``.tren.toml`` name is the project configuration file. A
+    ``.json`` name is rejected as a JSON manifest. Any other name must end
+    with ``.tren.toml``.
     """
     path = Path(path)
     if is_project_config_name(path):
@@ -446,6 +448,24 @@ def load_manifest(path: str | Path, *, root: str | Path) -> Manifest:
             f"{path}: {DESIGN_SUFFIX} is the project configuration file, "
             "not a design file; add a name before the suffix"
         )
-    if is_design_file(path):
-        return read_design_file(path, root=root)
-    return Manifest.read(path)
+    if path.suffix.lower() == ".json":
+        raise ValueError(
+            f"{path}: JSON manifests are not supported; use a "
+            f"{DESIGN_SUFFIX} design file"
+        )
+    if not is_design_file(path):
+        raise ValueError(
+            f"{path}: not a design file; use a name ending with "
+            f"{DESIGN_SUFFIX}"
+        )
+
+
+def load_manifest(path: str | Path, *, root: str | Path) -> Manifest:
+    """Read a ``.tren.toml`` design file.
+
+    The bare ``.tren.toml`` name is the project configuration file. A
+    ``.json`` name, or any other name, raises ValueError with the path.
+    """
+    path = Path(path)
+    check_design_file_target(path)
+    return read_design_file(path, root=root)

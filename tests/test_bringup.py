@@ -34,7 +34,11 @@ from tren.bringup import (  # noqa: E402
     run_tui,
 )
 from tren.config import Config  # noqa: E402
-from tren.designfile import read_design_file, write_design_file  # noqa: E402
+from tren.designfile import (  # noqa: E402
+    DEFAULT_DESIGN_NAME,
+    read_design_file,
+    write_design_file,
+)
 from tren.elaborate import elaborate  # noqa: E402
 from tren.importer import import_manifest, import_sources  # noqa: E402
 from tren.ir import Design  # noqa: E402
@@ -54,11 +58,11 @@ NEEDS_BACKENDS = unittest.skipUnless(
 
 
 class TargetDispatchTests(unittest.TestCase):
-    def test_manifest_target_is_a_json_file(self) -> None:
+    def test_a_json_file_is_not_a_manifest_target(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            manifest = Path(td) / "manifest.json"
-            manifest.write_text("{}")
-            self.assertTrue(is_manifest_target(manifest))
+            path = Path(td) / "manifest.json"
+            path.write_text("{}")
+            self.assertFalse(is_manifest_target(path))
             self.assertFalse(is_manifest_target(Path(td)))
 
     def test_a_design_file_name_is_a_manifest_target(self) -> None:
@@ -138,20 +142,19 @@ class TargetDispatchTests(unittest.TestCase):
             self.assertIsNone(opened_design_file(filelist))
             self.assertIsNone(opened_design_file(source))
 
-    def test_manifest_target_is_read_not_imported(self) -> None:
+    def test_a_json_manifest_target_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             path = root / "manifest.json"
-            path.write_text(Manifest(name="hand", sources=("a.sv",)).to_json())
-            design = Design(top="hand")
+            path.write_text("{}")
             with mock.patch(
                 "tren.bringup.import_manifest",
-                side_effect=AssertionError("must not import a manifest"),
-            ), mock.patch("tren.bringup.elaborate", return_value=design) as build:
-                manifest, got = load_target(path, root=root)
-            self.assertEqual(manifest.name, "hand")
-            self.assertIs(got, design)
-            build.assert_called_once()
+                side_effect=AssertionError("must not import a JSON target"),
+            ), self.assertRaises(ValueError) as caught:
+                load_target(path, root=root)
+            message = str(caught.exception)
+            self.assertIn(str(path), message)
+            self.assertIn("JSON manifests are not supported", message)
 
     def test_source_target_is_imported_and_not_written(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -162,19 +165,19 @@ class TargetDispatchTests(unittest.TestCase):
                 manifest, _ = load_target(root, root=root)
             self.assertEqual(manifest.sources, ("a.sv",))
             self.assertEqual(manifest.top, "top")
-            self.assertFalse((root / "manifest.json").exists())
+            self.assertFalse((root / DEFAULT_DESIGN_NAME).exists())
 
-    def test_out_writes_the_imported_manifest(self) -> None:
+    def test_out_writes_the_imported_design_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "a.sv").write_text("module top; endmodule\n")
-            out = root / "build" / "design.json"
+            out = root / "build" / "design.tren.toml"
             with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
                 load_target(root, root=root, out=out)
-            written = Manifest.read(out)
+            written = read_design_file(out, root=root)
             self.assertEqual(written.sources, ("a.sv",))
 
-    def test_out_directory_receives_manifest_json(self) -> None:
+    def test_out_directory_receives_the_default_design_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "a.sv").write_text("module top; endmodule\n")
@@ -182,7 +185,33 @@ class TargetDispatchTests(unittest.TestCase):
             out.mkdir()
             with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
                 load_target(root, root=root, out=out)
-            self.assertEqual(Manifest.read(out / "manifest.json").sources, ("a.sv",))
+            self.assertEqual(
+                read_design_file(out / DEFAULT_DESIGN_NAME, root=root).sources,
+                ("a.sv",),
+            )
+
+    def test_out_without_a_suffix_gets_the_design_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("module top; endmodule\n")
+            out = root / "build" / "design"
+            with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
+                load_target(root, root=root, out=out)
+            self.assertTrue((root / "build" / "design.tren.toml").is_file())
+            self.assertFalse(out.exists())
+
+    def test_out_with_a_json_suffix_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.sv").write_text("module top; endmodule\n")
+            out = root / "design.json"
+            with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
+                with self.assertRaises(ValueError) as caught:
+                    load_target(root, root=root, out=out)
+            message = str(caught.exception)
+            self.assertIn(str(out), message)
+            self.assertIn("JSON manifests are not supported", message)
+            self.assertFalse(out.exists())
 
     def test_out_with_the_design_suffix_writes_a_design_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -245,14 +274,14 @@ class TargetDispatchTests(unittest.TestCase):
             self.assertEqual(manifest.params, (("WIDTH", "16"),))
             self.assertIs(got, design)
 
-    def test_file_list_writes_the_manifest(self) -> None:
+    def test_file_list_writes_the_design_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "a.sv").write_text("module top; endmodule\n")
-            out = root / "build" / "design.json"
+            out = root / "build" / "design.tren.toml"
             with mock.patch("tren.bringup.elaborate", return_value=Design(top="top")):
                 load_target(files=[str(root / "a.sv")], root=root, out=out)
-            self.assertEqual(Manifest.read(out).sources, ("a.sv",))
+            self.assertEqual(read_design_file(out, root=root).sources, ("a.sv",))
 
     def test_file_list_duplicate_parameter_keeps_last_and_warns(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -331,62 +360,31 @@ class TargetDispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not apply"):
                 load_target(files=[str(root / "a.sv")], root=root, fmt="f")
 
+    def _design_file(self, root: Path, manifest: Manifest) -> Path:
+        path = root / "design.tren.toml"
+        write_design_file(manifest, path, root)
+        return path
+
     def test_manifest_rejects_import_only_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "manifest.json"
-            path.write_text(Manifest().to_json())
+            root = Path(td)
+            path = self._design_file(root, Manifest())
             with self.assertRaisesRegex(ValueError, "only apply when importing"):
-                load_target(path, top="other")
+                load_target(path, root=root, top="other")
 
     def test_manifest_rejects_parameter_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "manifest.json"
-            path.write_text(Manifest().to_json())
+            root = Path(td)
+            path = self._design_file(root, Manifest())
             with self.assertRaisesRegex(ValueError, "only apply when importing"):
-                load_target(path, params=[("WIDTH", "16")])
+                load_target(path, root=root, params=[("WIDTH", "16")])
 
     def test_manifest_rejects_defines(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "manifest.json"
-            path.write_text(Manifest().to_json())
+            root = Path(td)
+            path = self._design_file(root, Manifest())
             with self.assertRaisesRegex(ValueError, "only apply when importing"):
-                load_target(path, defines=[("SYNTHESIS", "1")])
-
-    def test_manifest_duplicate_parameters_warn(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            path = root / "manifest.json"
-            path.write_text(
-                Manifest(params=(("W", "8"), ("W", "16"))).to_json()
-            )
-            warnings: list[str] = []
-            with mock.patch(
-                "tren.bringup.elaborate", return_value=Design(top="top")
-            ):
-                manifest, _ = load_target(path, root=root, warnings_out=warnings)
-            self.assertEqual(manifest.params, (("W", "16"),))
-            self.assertTrue(
-                any("parameter W is defined more than once" in w for w in warnings),
-                warnings,
-            )
-
-    def test_manifest_duplicate_defines_warn(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            path = root / "manifest.json"
-            path.write_text(
-                Manifest(defines=(("W", "8"), ("W", "16"))).to_json()
-            )
-            warnings: list[str] = []
-            with mock.patch(
-                "tren.bringup.elaborate", return_value=Design(top="top")
-            ):
-                manifest, _ = load_target(path, root=root, warnings_out=warnings)
-            self.assertEqual(manifest.defines, (("W", "16"),))
-            self.assertTrue(
-                any("macro W is defined more than once" in w for w in warnings),
-                warnings,
-            )
+                load_target(path, root=root, defines=[("SYNTHESIS", "1")])
 
 
 class WarningTests(unittest.TestCase):
@@ -558,7 +556,7 @@ class LaunchTests(unittest.TestCase):
         design = Design(top="top")
         manifest = Manifest(sources=("a.sv",))
         with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "design.json"
+            out = Path(td) / "design.tren.toml"
             with mock.patch(
                 "tren.bringup.load_config", return_value=_loaded(Config())
             ), mock.patch(
@@ -570,7 +568,7 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(code, 0)
             kwargs = launch.call_args.kwargs
             self.assertIs(kwargs["manifest"], manifest)
-            self.assertEqual(kwargs["manifest_path"], out.resolve())
+            self.assertEqual(kwargs["design_path"], out.resolve())
             self.assertEqual(kwargs["cache"], Path(Config().cache_dir).resolve())
 
     def test_main_passes_a_design_file_out_as_the_design_path(self) -> None:
@@ -590,7 +588,7 @@ class LaunchTests(unittest.TestCase):
             kwargs = launch.call_args.kwargs
             self.assertIs(kwargs["manifest"], manifest)
             self.assertEqual(kwargs["design_path"], out.resolve())
-            self.assertIsNone(kwargs["manifest_path"])
+            self.assertNotIn("manifest_path", kwargs)
 
     def test_main_passes_the_opened_design_file(self) -> None:
         design = Design(top="top")
@@ -610,7 +608,7 @@ class LaunchTests(unittest.TestCase):
             load.assert_called_once()
             kwargs = launch.call_args.kwargs
             self.assertEqual(kwargs["design_path"], path.resolve())
-            self.assertIsNone(kwargs["manifest_path"])
+            self.assertNotIn("manifest_path", kwargs)
 
     def test_a_filelist_target_is_still_imported(self) -> None:
         design = Design(top="top")
@@ -651,42 +649,23 @@ class LaunchTests(unittest.TestCase):
             load.assert_called_once()
             kwargs = launch.call_args.kwargs
             self.assertEqual(kwargs["design_path"], design_file.resolve())
-            self.assertIsNone(kwargs["manifest_path"])
+            self.assertNotIn("manifest_path", kwargs)
 
-    def test_a_json_manifest_target_names_no_design_file(self) -> None:
-        design = Design(top="top")
-        manifest = Manifest(sources=("a.sv",))
+    def test_main_rejects_a_json_manifest_target(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "design.json"
             path.write_text("{}")
+            err = io.StringIO()
             with mock.patch(
                 "tren.bringup.load_config", return_value=_loaded(Config())
-            ), mock.patch(
-                "tren.bringup.load_target", return_value=(manifest, design)
             ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
                 io.StringIO()
-            ):
+            ), redirect_stderr(err):
                 code = main([str(path), "--nolog"])
-            self.assertEqual(code, 0)
-            self.assertIsNone(launch.call_args.kwargs["design_path"])
-            self.assertEqual(launch.call_args.kwargs["manifest_path"], path)
-
-    def test_main_passes_the_opened_manifest_path(self) -> None:
-        design = Design(top="top")
-        manifest = Manifest(sources=("a.sv",))
-        with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "design.json"
-            path.write_text("{}")
-            with mock.patch(
-                "tren.bringup.load_config", return_value=_loaded(Config())
-            ), mock.patch(
-                "tren.bringup.load_target", return_value=(manifest, design)
-            ), mock.patch("tren.bringup.run_tui") as launch, redirect_stdout(
-                io.StringIO()
-            ):
-                code = main([str(path), "--nolog"])
-            self.assertEqual(code, 0)
-            self.assertEqual(launch.call_args.kwargs["manifest_path"], path)
+            self.assertEqual(code, 2)
+            self.assertIn(str(path), err.getvalue())
+            self.assertIn("JSON manifests are not supported", err.getvalue())
+            launch.assert_not_called()
 
     def test_main_passes_the_error_log_to_the_tui(self) -> None:
         design = Design(top="top")
@@ -715,7 +694,6 @@ class LaunchTests(unittest.TestCase):
                 Path("/project"),
                 settings,
                 manifest=manifest,
-                manifest_path=Path("/project/manifest.json"),
                 design_path=Path("/project/design.tren.toml"),
                 design_root=Path("/project"),
                 cache=Path("/cache"),
@@ -725,7 +703,6 @@ class LaunchTests(unittest.TestCase):
             root=Path("/project"),
             settings=settings,
             manifest=manifest,
-            manifest_path=Path("/project/manifest.json"),
             design_path=Path("/project/design.tren.toml"),
             design_root=Path("/project"),
             cache=Path("/cache"),
@@ -1145,7 +1122,7 @@ class NoTargetWelcomeTests(unittest.TestCase):
         design = Design(top="top")
         manifest = Manifest(sources=("a.sv",))
         with tempfile.TemporaryDirectory() as td:
-            out = Path(td) / "manifest.json"
+            out = Path(td) / "design.tren.toml"
             request = LaunchRequest(
                 target=Path(td) / "a.sv", root=Path(td)
             )
@@ -1282,10 +1259,11 @@ class OneCommandEqualsTwoCommandTests(unittest.TestCase):
     """Layer 2: the composite result equals import-then-elaborate on tests/rtl/."""
 
     def test_rtl_directory(self) -> None:
+        source = REPO / "tests" / "rtl" / "demo.sv"
         two_step = elaborate(
-            import_manifest(REPO / "tests" / "rtl", root=REPO), REPO, cache=None
+            import_manifest(source, root=REPO), REPO, cache=None
         )
-        _, one_step = load_target(REPO / "tests" / "rtl", root=REPO, cache=None)
+        _, one_step = load_target(source, root=REPO, cache=None)
         self.assertEqual(one_step, two_step)
 
 

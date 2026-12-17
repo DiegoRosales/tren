@@ -17,7 +17,7 @@ copy harness artifacts into this repo; cite them instead.
 src/tren/            the package: CLI parsing, IR model, elaboration, TUI
 tests/               unit tests + the executable fixtures they drive
   rtl/               demo.sv (the drives) + ranges.sv (declared ranges) and
-                     their tracked manifests
+                     their tracked .tren.toml design files
   sv/                sv_constructs.sv - SystemVerilog that read_verilog
                      cannot parse (the read_slang fallback fixture)
   fixtures/          the vendored demo-tree.json fixture IR (python -m
