@@ -159,6 +159,18 @@ def resolve_row_colors(
     return colors
 
 
+CODE_ROLE = "text-secondary"
+
+
+def resolve_code_color(
+    variables: Mapping[str, str],
+    backgrounds: tuple[str, ...] = (),
+) -> str:
+    """Resolve the source-pane code colour from the theme."""
+    role = variables.get(CODE_ROLE, "")
+    return readable(role, backgrounds) if role else ""
+
+
 def row_style(
     kind: str, colors: Mapping[str, str], *, bold: bool = False
 ) -> str:

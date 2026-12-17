@@ -14,12 +14,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from textual.color import Color  # noqa: E402
+
 from tren.colors import (  # noqa: E402
+    MIN_CONTRAST,
     NONE,
     THEME,
     THEME_ROLES,
+    _contrast,
     port_kind,
     readable,
+    resolve_code_color,
     resolve_row_colors,
     row_style,
     trace_kind,
@@ -123,6 +128,30 @@ class ResolveRowColorTests(unittest.TestCase):
     def test_a_missing_theme_role_leaves_the_kind_uncoloured(self) -> None:
         colors = resolve_row_colors({})
         self.assertEqual(colors["scope"], "")
+
+
+class CodeColorTests(unittest.TestCase):
+    def test_default_follows_the_theme(self) -> None:
+        color = resolve_code_color(THEME_VARIABLES)
+        self.assertEqual(color, THEME_VARIABLES["text-secondary"])
+
+    def test_the_colour_clears_contrast_on_both_pane_backgrounds(self) -> None:
+        backgrounds = ("#262626", "#121212")
+        color = resolve_code_color(THEME_VARIABLES, backgrounds=backgrounds)
+        self.assertEqual(
+            color, readable(THEME_VARIABLES["text-secondary"], backgrounds)
+        )
+        parsed = Color.parse(color)
+        for background in backgrounds:
+            with self.subTest(background=background):
+                self.assertGreaterEqual(
+                    _contrast(parsed, Color.parse(background)), MIN_CONTRAST
+                )
+
+    def test_a_missing_role_leaves_code_uncoloured(self) -> None:
+        self.assertEqual(
+            resolve_code_color({}, backgrounds=("#262626", "#121212")), ""
+        )
 
 
 class ReadableTests(unittest.TestCase):

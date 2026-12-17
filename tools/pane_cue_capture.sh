@@ -73,6 +73,15 @@ for fmt in vivado yosys vcd sv; do
   tmux -S "$SOCK" capture-pane -p -t "$SESS" | head -n 1 >"$TMP/format-$fmt.txt"
 done
 
+# Source comment colour: activate the source pane and page up to the
+# comment block in demo.sv. The terminal must paint the comment row and
+# the code row with different foreground colours.
+tmux -S "$SOCK" send-keys -t "$SESS" 2; sleep 0.5
+tmux -S "$SOCK" send-keys -t "$SESS" PageUp; sleep 0.5
+tmux -S "$SOCK" capture-pane -e -p -t "$SESS" >"$TMP/source-comments.ansi"
+tmux -S "$SOCK" send-keys -t "$SESS" 1; sleep 0.5
+tmux -S "$SOCK" capture-pane -e -p -t "$SESS" >"$TMP/source-comments-idle.ansi"
+
 python3 - "$TMP" "$REPO" <<'EOF'
 import pathlib
 import re
@@ -84,6 +93,7 @@ from tren.tui import PANE_BG_ACTIVE, PANE_BG_IDLE  # noqa: E402
 
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 RGB = re.compile(r"48;2;(\d+);(\d+);(\d+)")
+FG_RGB = re.compile(r"38;2;(\d+);(\d+);(\d+)")
 # a column comfortably inside each pane (120 cols: 32% / 48% / 20%)
 COLUMNS = {"tree": 20, "source": 55, "ports": 105}
 ROWS = (2, 4, 8, 14)  # rows 2-8 carry tree nodes; 14 is the blank region below
@@ -109,6 +119,24 @@ def background_at(line: str, col: int) -> str | None:
             bg = None
         cursor = end
     return bg
+
+
+def foreground_at(line: str, col: int) -> str | None:
+    """The foreground colour the terminal has in effect at a visible column."""
+    fg, visible, cursor = None, 0, 0
+    for match in SGR.finditer(line):
+        start, end = match.span()
+        text = SGR.sub("", line[cursor:start])
+        if visible <= col < visible + len(text):
+            return fg
+        visible += len(text)
+        params = match.group(1)
+        if (rgb := FG_RGB.search(params)) is not None:
+            fg = "#%02x%02x%02x" % tuple(int(v) for v in rgb.groups())
+        elif params in ("", "0", "39"):
+            fg = None
+        cursor = end
+    return fg
 
 
 failures = []
@@ -173,6 +201,37 @@ for name, expected in (
     else:
         print(f"  status after Y -> {name}: {text!r}")
 
+# the comment row and the code row below it must paint different foregrounds
+# on both the active and the idle source pane
+for label, name in (
+    ("active", "source-comments.ansi"),
+    ("idle", "source-comments-idle.ansi"),
+):
+    comment_lines = (tmp / name).read_text().splitlines()
+    comment_row = next(
+        (line for line in comment_lines if "Instance tree:" in SGR.sub("", line)),
+        None,
+    )
+    code_row = next(
+        (line for line in comment_lines if "module alu" in SGR.sub("", line)),
+        None,
+    )
+    if comment_row is None or code_row is None:
+        failures.append(f"{label} source capture is missing comment or code row")
+        continue
+    comment_col = SGR.sub("", comment_row).index("Instance tree:")
+    code_col = SGR.sub("", code_row).index("module alu")
+    comment_fg = foreground_at(comment_row, comment_col)
+    code_fg = foreground_at(code_row, code_col)
+    if comment_fg is None or comment_fg == code_fg:
+        failures.append(
+            f"{label} source comment foreground {comment_fg} vs code {code_fg}"
+        )
+    else:
+        print(
+            f"  {label} source comment foreground {comment_fg} vs code {code_fg}"
+        )
+
 if failures:
     print("\nFAIL: the active-pane cue is not symmetric on a real terminal")
     for failure in failures:
@@ -181,6 +240,7 @@ if failures:
 print(
     f"\nPASS: exactly one pane at {PANE_BG_ACTIVE}, the rest idle, on every "
     "sampled row; the status path follows each yank format and the yank "
-    "marker renders and clears; auto used the tmux provider"
+    "marker renders and clears; auto used the tmux provider; source "
+    "comments use a different foreground from code"
 )
 EOF

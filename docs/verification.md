@@ -41,10 +41,16 @@ Pure Python plus `make -n` dry runs of the Makefile.
 - **Bit map / unmangling** (`tests/test_bits.py`): `$paramod` unmangling,
   positional port matching helper.
 - **Elaborator internals** (`tests/test_elaborate.py`): slang-hier line
-  parsing, ast-json src/type/default extraction, the yosys constant/x-bit
-  key sentinel (a real quirk surfaced by the HLS test set), and cell port
+  parsing, ast-json src/type/default extraction, instance src spans that
+  include multiline parameter overrides, the yosys constant/x-bit key
+  sentinel (a real quirk surfaced by the HLS test set), and cell port
   directions (explicit map, child-module ports, an unresolved IP falling to
   `unknown` instead of a guessed direction).
+- **Source syntax** (`tests/test_syntax.py`, `tests/test_colors.py`,
+  `tests/test_tui.py`): comment spans for line, block, multiline and trailing
+  comments; ignored markers in strings and attributes; per-file line-state
+  cache; source code colour contrast on both pane backgrounds; `_render_source()`
+  spans for file, fixture fallback and search preview.
 - **Yank formats** (`tests/test_formats.py`): every preset + a custom format
   diverging in every dimension, and the per-segment display parts that the
   status line uses.
@@ -273,7 +279,9 @@ assert the *value*, this asserts the terminal actually paints it. `Y` must
 repaint that row in the vivado, yosys and vcd forms. A `y` press must paint
 `[yanked]` there, and the marker must disappear after the flash window. The
 default `auto` provider must choose tmux inside the private tmux server, so
-the server's paste buffer must hold the yanked path.
+the server's paste buffer must hold the yanked path. The source pane capture
+also asserts that a comment row and a code row paint different foregrounds
+on both the active and the idle pane background.
 
 This layer is what caught the render-only bugs (tree root never expanded;
 tree auto-focus swallowing Enter; the stale/tinted pane cue above) that layers

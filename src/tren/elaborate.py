@@ -39,6 +39,7 @@ import argparse
 import json
 import os
 import re
+from bisect import bisect_right
 import subprocess
 import sys
 import tempfile
@@ -489,6 +490,225 @@ def _src_line(src: str | None) -> int | None:
         return None
     m = re.search(r":(\d+)", src)
     return int(m.group(1)) if m is not None else None
+
+
+_SPAN_RE = re.compile(
+    r"^(?P<file>.+):(?P<line>\d+)\.(?P<col>\d+)"
+    r"-(?P<end_line>\d+)\.(?P<end_col>\d+)$"
+)
+_POINT_RE = re.compile(
+    r"^(?P<file>.+):(?P<line>\d+)(?P<sep>[:.])(?P<col>\d+)$"
+)
+
+
+def _source_index(
+    file: str,
+    root: Path | None,
+    cache: dict[str, tuple[str, str, list[int]] | None],
+) -> tuple[str, str, list[int]] | None:
+    if file in cache:
+        return cache[file]
+    p = Path(file)
+    if not p.is_absolute() and root is not None:
+        p = root / file
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        cache[file] = None
+        return None
+    starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            starts.append(index + 1)
+    cache[file] = (text, _mask_non_code(text), starts)
+    return cache[file]
+
+
+def _mask_non_code(text: str) -> str:
+    """Blank strings, line comments and block comments, keeping offsets."""
+    chars = list(text)
+    index = 0
+    length = len(chars)
+    in_string = False
+    in_line_comment = False
+    in_block_comment = False
+    while index < length:
+        char = text[index]
+        if in_line_comment:
+            if char == "\n":
+                in_line_comment = False
+            else:
+                chars[index] = " "
+            index += 1
+            continue
+        if in_block_comment:
+            if text.startswith("*/", index):
+                chars[index] = " "
+                chars[index + 1] = " "
+                index += 2
+                in_block_comment = False
+            else:
+                if char != "\n":
+                    chars[index] = " "
+                index += 1
+            continue
+        if in_string:
+            if char == "\n":
+                in_string = False
+                index += 1
+                continue
+            if char == "\\":
+                chars[index] = " "
+                if index + 1 < length and text[index + 1] != "\n":
+                    chars[index + 1] = " "
+                    index += 2
+                else:
+                    index += 1
+                continue
+            chars[index] = " "
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if text.startswith("//", index):
+            in_line_comment = True
+            chars[index] = " "
+            chars[index + 1] = " "
+            index += 2
+            continue
+        if text.startswith("/*", index):
+            in_block_comment = True
+            chars[index] = " "
+            chars[index + 1] = " "
+            index += 2
+            continue
+        if char == '"':
+            in_string = True
+            chars[index] = " "
+        index += 1
+    return "".join(chars)
+
+
+def _skip_back_whitespace(text: str, pos: int) -> int:
+    while pos > 0 and text[pos - 1].isspace():
+        pos -= 1
+    return pos
+
+
+def _statement_end(
+    masked: str, starts: list[int], offset: int
+) -> tuple[int, int] | None:
+    depth = 0
+    index = offset
+    length = len(masked)
+    while index < length:
+        char = masked[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth > 0:
+                depth -= 1
+        elif char == ";" and depth == 0:
+            line = bisect_right(starts, index)
+            return line, index - starts[line - 1] + 1
+        index += 1
+    return None
+
+
+def _expand_instance_src(
+    src: str | None,
+    root: Path | None,
+    cache: dict[str, tuple[str, str, list[int]] | None],
+) -> str | None:
+    """Include a multiline parameter override in an instance src span.
+
+    Yosys starts an instance cell span at the instance name, after the closing
+    parameter parenthesis. Scan backwards over the parameter block so the
+    source pane highlights the override lines too. A point src from
+    ``read_slang`` also gains the rest of the instance statement.
+    """
+    if not src:
+        return src
+    head, sep, tail = src.partition("|")
+    match = _SPAN_RE.match(head)
+    point = None if match is not None else _POINT_RE.match(head)
+    if match is None and point is None:
+        return src
+    if match is not None:
+        file = match.group("file")
+        start_line = int(match.group("line"))
+        col = int(match.group("col"))
+        end_line = int(match.group("end_line"))
+        end_col = int(match.group("end_col"))
+    else:
+        assert point is not None
+        file = point.group("file")
+        start_line = int(point.group("line"))
+        col = int(point.group("col"))
+        end_line = start_line
+        end_col = col
+    indexed = _source_index(file, root, cache)
+    if indexed is None:
+        return src
+    text, masked, starts = indexed
+    if start_line < 1 or start_line > len(starts):
+        return src
+    offset = starts[start_line - 1] + col - 1
+    if offset < 0 or offset >= len(masked):
+        return src
+    before = offset
+    while True:
+        before = _skip_back_whitespace(masked, before)
+        if before >= 2 and masked[before - 2 : before] == "*)":
+            open_attribute = masked.rfind("(*", 0, before - 2)
+            if open_attribute != -1:
+                before = open_attribute
+                continue
+        break
+    if before == 0 or masked[before - 1] != ")":
+        return src
+    depth = 0
+    open_index = None
+    index = before - 1
+    while index >= 0:
+        char = masked[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            depth -= 1
+            if depth == 0:
+                open_index = index
+                break
+        index -= 1
+    if open_index is None:
+        return src
+    hash_index = _skip_back_whitespace(masked, open_index)
+    if hash_index == 0 or masked[hash_index - 1] != "#":
+        return src
+    token_end = _skip_back_whitespace(masked, hash_index - 1)
+    token_start = token_end
+    while token_start > 0:
+        char = masked[token_start - 1]
+        if char.isspace() or char in ";{},()=#":
+            break
+        token_start -= 1
+    if token_start == token_end:
+        return src
+    new_line = bisect_right(starts, token_start)
+    new_col = token_start - starts[new_line - 1] + 1
+    if point is not None:
+        end = _statement_end(masked, starts, offset)
+        if end is None:
+            return src
+        end_line, end_col = end
+        if new_line == start_line and end_line == start_line:
+            return src
+    elif new_line >= start_line:
+        return src
+    expanded = f"{file}:{new_line}.{new_col}-{end_line}.{end_col}"
+    if sep:
+        expanded = f"{expanded}|{tail}"
+    return expanded
 
 
 def _range_width(rng: str) -> int | None:
@@ -1028,8 +1248,8 @@ def build_design(
     root: Path,
     frontend: str = "read_verilog",
 ) -> Design:
-    del root
     decls, generates = ast_decls
+    source_cache: dict[str, tuple[str, str, list[int]] | None] = {}
 
     base_to_key: dict[str, str] = {}
     for key in netlist["modules"]:
@@ -1107,7 +1327,11 @@ def build_design(
                 blackbox=True,
                 unresolved=True,
                 ports=ports,
-                src=(cell.get("attributes") or {}).get("src"),
+                src=_expand_instance_src(
+                    (cell.get("attributes") or {}).get("src"),
+                    root,
+                    source_cache,
+                ),
             )
             module_of[child_path] = cell_type
 
@@ -1149,7 +1373,11 @@ def build_design(
             name = q.rsplit(".", 1)[1]
             cell_path = q[len(container) + 1:] if container else name
             cell = (mod.get("cells") or {}).get(cell_path) or {}
-            cell_src = (cell.get("attributes") or {}).get("src")
+            cell_src = _expand_instance_src(
+                (cell.get("attributes") or {}).get("src"),
+                root,
+                source_cache,
+            )
             insts.append(
                 Instance(
                     name=name,

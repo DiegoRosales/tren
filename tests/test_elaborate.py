@@ -31,6 +31,7 @@ from tren.elaborate import (  # noqa: E402
     _build_connectivity,
     _decl_default,
     _effective_incdirs,
+    _expand_instance_src,
     _module_base,
     _net_type_string,
     _nets_for,
@@ -589,6 +590,99 @@ class SlangCheckWarningTests(unittest.TestCase):
         self.assertEqual(warnings, ["wrong slang"])
 
 
+class ExpandInstanceSrcTests(unittest.TestCase):
+    SOURCE = (
+        "module leaf #(parameter int W = 4, parameter int D = 2)\n"
+        "  (input logic [W-1:0] a, output logic [W-1:0] y);\n"
+        "  assign y = a;\n"
+        "endmodule\n"
+        "\n"
+        "module top(input logic [7:0] a, output logic [7:0] y);\n"
+        "  leaf #(\n"
+        "    .W(foo(8)),\n"
+        "    .D(3)\n"
+        "  ) u_leaf (\n"
+        "    .a(a),\n"
+        "    .y(y)\n"
+        "  );\n"
+        "endmodule\n"
+    )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "top.sv").write_text(self.SOURCE, encoding="utf-8")
+        (self.root / "one.sv").write_text(
+            "  leaf #(8) u_leaf (.a(a), .y(y));\n", encoding="utf-8"
+        )
+        tricky = (
+            "  leaf #(\n"
+            '    .MSG(")"),\n'
+            "    // keep ) balanced\n"
+            "    .W(8)\n"
+            "  ) /* note */ (* keep *) u_leaf (\n"
+            "    .a(a),\n"
+            "    .y(y)\n"
+            "  );\n"
+        )
+        (self.root / "tricky.sv").write_text(tricky, encoding="utf-8")
+        lines = tricky.splitlines()
+        self.tricky_col = lines[4].index("u_leaf") + 1
+        self.cache: dict = {}
+
+    def test_multiline_parameter_override_joins_the_instance_span(self) -> None:
+        expanded = _expand_instance_src(
+            "top.sv:10.5-13.4", self.root, self.cache
+        )
+        self.assertEqual(expanded, "top.sv:7.3-13.4")
+
+    def test_a_point_span_gains_the_override_and_statement_end(self) -> None:
+        expanded = _expand_instance_src(
+            "top.sv:10:5", self.root, self.cache
+        )
+        self.assertEqual(expanded, "top.sv:7.3-13.4")
+
+    def test_strings_comments_and_attributes_before_the_name(self) -> None:
+        full = _expand_instance_src(
+            f"tricky.sv:5.{self.tricky_col}-8.4", self.root, self.cache
+        )
+        self.assertEqual(full, "tricky.sv:1.3-8.4")
+        point = _expand_instance_src(
+            f"tricky.sv:5:{self.tricky_col}", self.root, self.cache
+        )
+        self.assertEqual(point, "tricky.sv:1.3-8.4")
+
+    def test_a_same_line_override_keeps_the_original_span(self) -> None:
+        for src in ("one.sv:1.13-1.19", "one.sv:1:13"):
+            with self.subTest(src=src):
+                self.assertEqual(
+                    _expand_instance_src(src, self.root, self.cache), src
+                )
+
+    def test_a_missing_file_or_plain_span_is_unchanged(self) -> None:
+        for src in (
+            "missing.sv:10.5-13.4",
+            "tests/rtl/demo.sv:77",
+            "tests/rtl/demo.sv:77.14-77.65|other.sv:2.1-2.2",
+        ):
+            with self.subTest(src=src):
+                got = _expand_instance_src(src, self.root, self.cache)
+                if "|" in src:
+                    self.assertTrue(got is not None and got.startswith(src.split("|")[0]))
+                else:
+                    self.assertEqual(got, src)
+
+    def test_an_unrelated_parenthesis_is_not_consumed(self) -> None:
+        (self.root / "paren.sv").write_text(
+            "if (x) u_leaf (.a(a));\n", encoding="utf-8"
+        )
+        src = "paren.sv:1.8-1.14"
+        self.assertEqual(
+            _expand_instance_src(src, self.root, self.cache), src
+        )
+
+
 class BuildDesignUnitTests(unittest.TestCase):
     """build_design against tiny inline inputs (no subprocesses)."""
 
@@ -803,6 +897,40 @@ class ParameterOverrideAcceptanceTests(unittest.TestCase):
         self.assertEqual(ports["a"].range, "[15:0]")
         self.assertEqual(ports["y"].range, "[15:0]")
         self.assertIn("16", {p.name: p.value for p in scope.params}["WIDTH"])
+
+    def test_multiline_parameter_override_is_in_the_instance_src(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "param_top.sv").write_text(
+                "module leaf #(parameter int W = 4)\n"
+                "  (input logic [W-1:0] a, output logic [W-1:0] y);\n"
+                "  assign y = a;\n"
+                "endmodule\n"
+                "\n"
+                "module top(input logic [7:0] a, output logic [7:0] y);\n"
+                "  leaf #(\n"
+                "    .W(8)\n"
+                "  ) u_leaf (\n"
+                "    .a(a),\n"
+                "    .y(y)\n"
+                "  );\n"
+                "endmodule\n"
+            )
+            for frontend in ("verilog", "slang"):
+                with self.subTest(frontend=frontend):
+                    manifest = Manifest(
+                        name="param_top",
+                        sources=("param_top.sv",),
+                        top="top",
+                        frontend=frontend,
+                    )
+                    design = elaborate(manifest, root, cache=None)
+                    top = design.scope("top")
+                    assert top is not None
+                    self.assertEqual(
+                        (top.instances[0].name, parse_src(top.instances[0].src)),
+                        ("u_leaf", ("param_top.sv", 7, 12)),
+                    )
 
 
 @unittest.skipUnless(

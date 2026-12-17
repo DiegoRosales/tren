@@ -154,7 +154,9 @@ pane is darker than the other panes. Press `z` to zoom it.
 The tree starts at the top module. Expand scopes to see their child scopes,
 ports, and nets. Selecting a module shows its instantiation in the parent;
 the top module opens at its declaration. Selecting a port or net shows its
-declaration. The I/O pane shows resolved parameter values and port directions.
+declaration. The source pane colours `//` line comments and `/* ... */` block
+comments differently from code. The I/O pane shows resolved parameter values
+and port directions.
 
 The `?` key opens a cheatsheet. The full key map is below.
 

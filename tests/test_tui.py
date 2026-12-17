@@ -56,6 +56,7 @@ from tren.keys import COMMAND_EXCLUDED_ACTIONS, COMMANDS  # noqa: E402
 from tren.manifest import Manifest  # noqa: E402
 from tren.picker import PickerError  # noqa: E402
 from tren.recent import RecentStore  # noqa: E402
+from tren.syntax import line_start_states, tokenize_line  # noqa: E402
 from tren.welcome import LaunchRequest  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
@@ -80,6 +81,140 @@ from tren.tui import (
     net_leaf_label,
     port_leaf_label,
 )
+
+
+class SourceCommentRenderTests(unittest.TestCase):
+    CODE_COLOR = "#7AB0D2"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.lines = [
+            "module top; // trailing",
+            '  string s = "// not a comment";',
+            "  /* block start",
+            "     middle",
+            "     block end */ logic x;",
+            "  logic y; /* inline */",
+            "endmodule",
+        ]
+        (self.root / "sample.sv").write_text(
+            "\n".join(self.lines) + "\n", encoding="utf-8"
+        )
+        self.app = TrenApp(
+            Design(top="top"), root=self.root, settings=Config()
+        )
+        self.app._code_color = self.CODE_COLOR
+        self.app.line_numbers = False
+
+    def _style_at(self, text, needle: str) -> str | None:
+        start = text.plain.find(needle)
+        self.assertNotEqual(start, -1, f"missing {needle!r} in the source pane")
+        end = start + len(needle)
+        for span in text.spans:
+            if span.start <= start and end <= span.end:
+                return str(span.style)
+        return None
+
+    def test_file_comments_keep_the_plain_text_unchanged(self) -> None:
+        text = self.app._render_source(("sample.sv", 6, 6), None)
+        self.assertEqual(
+            text.plain.splitlines(),
+            ["· sample.sv  lines 6-6", *self.lines],
+        )
+
+    def test_file_comment_spans_cover_only_comment_text(self) -> None:
+        text = self.app._render_source(("sample.sv", 7, 7), None)
+        code = self.CODE_COLOR
+        self.assertEqual(self._style_at(text, "// trailing"), "dim white")
+        self.assertEqual(self._style_at(text, "module top;"), code)
+        self.assertEqual(self._style_at(text, "// not a comment"), code)
+        self.assertEqual(self._style_at(text, "/* block start"), "dim white")
+        self.assertEqual(self._style_at(text, "     middle"), "dim white")
+        self.assertEqual(self._style_at(text, "/* inline */"), "dim white")
+        self.assertEqual(self._style_at(text, "logic y;"), code)
+
+    def test_block_comment_colours_every_line_in_the_block(self) -> None:
+        text = self.app._render_source(("sample.sv", 7, 7), None)
+        self.assertEqual(self._style_at(text, "     middle"), "dim white")
+        self.assertEqual(self._style_at(text, "block end */"), "dim white")
+        self.assertEqual(self._style_at(text, "logic x;"), self.CODE_COLOR)
+
+    def test_focused_line_highlights_code_and_keeps_comments_gray(self) -> None:
+        text = self.app._render_source(("sample.sv", 6, 6), None)
+        self.assertEqual(self._style_at(text, "logic y;"), "bold #ffa62b")
+        self.assertEqual(self._style_at(text, "/* inline */"), "dim white")
+
+    def test_line_numbers_and_search_preview_keep_their_spans(self) -> None:
+        self.app.line_numbers = True
+        full = self.app._render_source(("sample.sv", 6, 6), None)
+        self.assertIn("6 ", full.plain)
+        self.assertEqual(self._style_at(full, "/* inline */"), "dim white")
+        preview = self.app._render_source(
+            ("sample.sv", 6, 6), None, offset=4, rows=2
+        )
+        self.assertIn("scroll to see earlier lines", preview.plain)
+        self.assertEqual(
+            self._style_at(preview, "block end */"), "dim white"
+        )
+        self.assertEqual(self._style_at(preview, "/* inline */"), "dim white")
+
+    def test_inline_fixture_rtl_and_missing_file_fallback(self) -> None:
+        scope = Scope(
+            name="top",
+            rtl=(
+                "module top; // header",
+                "  /* note */ logic x;",
+            ),
+            rtl_focus=(2, 2),
+        )
+        text = self.app._render_source(None, scope, offset=0, rows=10)
+        self.assertEqual(
+            text.plain.splitlines(),
+            ["module top; // header", "  /* note */ logic x;"],
+        )
+        self.assertEqual(self._style_at(text, "// header"), "dim white")
+        self.assertEqual(self._style_at(text, "/* note */"), "dim white")
+        self.assertEqual(self._style_at(text, "logic x;"), "bold #ffa62b")
+        fallback = self.app._render_source(
+            ("missing.sv", 1, 1), scope, offset=0, rows=10
+        )
+        self.assertEqual(self._style_at(fallback, "/* note */"), "dim white")
+
+    def test_multiline_instance_parameter_lines_are_highlighted(self) -> None:
+        (self.root / "param.sv").write_text(
+            "  leaf #(\n"
+            "    .W(8)\n"
+            "  ) u_leaf (\n"
+            "    .a(a)\n"
+            "  );\n"
+            "  logic x;\n",
+            encoding="utf-8",
+        )
+        text = self.app._render_source(("param.sv", 1, 5), None)
+        self.assertEqual(self._style_at(text, "leaf #("), "bold #ffa62b")
+        self.assertEqual(self._style_at(text, ".W(8)"), "bold #ffa62b")
+        self.assertEqual(self._style_at(text, "u_leaf"), "bold #ffa62b")
+        self.assertEqual(self._style_at(text, "logic x;"), self.CODE_COLOR)
+
+    def test_states_cache_once_and_only_the_window_is_tokenized(self) -> None:
+        with (
+            mock.patch(
+                "tren.tui.line_start_states", wraps=line_start_states
+            ) as states,
+            mock.patch("tren.tui.tokenize_line", wraps=tokenize_line) as lines,
+        ):
+            self.app._render_source(
+                ("sample.sv", 1, 1), None, offset=0, rows=2
+            )
+            self.assertEqual(states.call_count, 1)
+            self.assertEqual(lines.call_count, 2)
+            self.app._render_source(
+                ("sample.sv", 6, 6), None, offset=4, rows=2
+            )
+            self.assertEqual(states.call_count, 1)
+            self.assertEqual(lines.call_count, 4)
 
 
 class ProjectStateTests(unittest.TestCase):

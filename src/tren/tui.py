@@ -45,7 +45,7 @@ import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -72,7 +72,13 @@ from textual.widgets import (
 from . import log
 from .cache import IrCache
 from .clipboard import ClipboardError, resolve_provider, write_tmux
-from .colors import port_kind, resolve_row_colors, row_style, trace_kind
+from .colors import (
+    port_kind,
+    resolve_code_color,
+    resolve_row_colors,
+    row_style,
+    trace_kind,
+)
 from .commands import TrenCommands
 from .config import Config, ConfigError, load_config
 from .designfile import (
@@ -105,6 +111,7 @@ from .picker import PickerError, fzf_path, pick_sources
 from .recent import RecentStore, entry_from_project
 from .search import SearchEntry, SearchIndex, build_search_index, filter_and_rank
 from .session import Project
+from .syntax import COMMENT, Span, line_start_states, tokenize_line
 
 if TYPE_CHECKING:
     from .welcome import LaunchRequest
@@ -186,6 +193,33 @@ def _gutter_width(last_line: int) -> int:
     numbers do not shift left and right while the view scrolls.
     """
     return len(str(max(1, last_line)))
+
+
+def _append_source_line(
+    target: RichText,
+    line: str,
+    line_style: str,
+    code_color: str,
+    spans: tuple[Span, ...],
+) -> None:
+    """Append one source line with code and comment spans styled."""
+    if not code_color:
+        target.append(f"{line}\n", style=line_style)
+        return
+    focused = "bold" in line_style
+    code_style = line_style if focused else code_color
+    comment_style = "dim white" if focused else line_style
+    position = 0
+    for start, end, kind in spans:
+        if kind != COMMENT:
+            continue
+        if start > position:
+            target.append(line[position:start], style=code_style)
+        target.append(line[start:end], style=comment_style)
+        position = end
+    if position < len(line):
+        target.append(line[position:], style=code_style)
+    target.append("\n", style=line_style)
 
 
 # The trace split renders at most this many rows per refresh; the window
@@ -1460,6 +1494,7 @@ class TrenApp(App[None]):
         if manifest is not None and self.project is not None:
             self.project = replace(self.project, manifest=manifest)
         self._scopes = {s.name: s for s in design.scopes}
+        self._comment_states.clear()
         self._cells_by_module.clear()
         self._cell_pins_by_module.clear()
         self._search_index_cache = None
@@ -1542,6 +1577,8 @@ class TrenApp(App[None]):
         # (focus, scope name) the source pane is currently scrolled for
         self._render_target: tuple[tuple[str, int, int] | None, str | None] | None = None
         self._file_cache: dict[str, list[str]] = {}
+        self._comment_states: dict[tuple[str, str], tuple[bool, ...]] = {}
+        self._code_color = ""
         self.editor_target: str | None = None
         # trace tree (scope_path, net_name); d/L populates it; ; dumps the path
         self._trace_root: TraceNode | None = None
@@ -1858,9 +1895,13 @@ class TrenApp(App[None]):
     def on_mount(self) -> None:
         self._update_title()
         self._tree_widget = self.query_one("#tree")
+        variables = self.current_theme.to_color_system().generate()
+        self._code_color = resolve_code_color(
+            variables, backgrounds=(PANE_BG_ACTIVE, PANE_BG_IDLE)
+        )
         if self._settings.hierarchy_enabled:
             self._row_colors = resolve_row_colors(
-                self.current_theme.to_color_system().generate(),
+                variables,
                 scope=self._settings.hierarchy_scope,
                 module=self._settings.hierarchy_module,
                 blackbox=self._settings.hierarchy_blackbox,
@@ -2268,6 +2309,15 @@ class TrenApp(App[None]):
                 self._file_cache[file] = []
         return self._file_cache[file]
 
+    def _source_line_states(
+        self, key: tuple[str, str], lines: Sequence[str]
+    ) -> tuple[bool, ...]:
+        states = self._comment_states.get(key)
+        if states is None:
+            states = line_start_states(lines)
+            self._comment_states[key] = states
+        return states
+
     def _follow(self, focus: tuple[str, int, int]) -> None:
         # floor the viewport: early renders report a tiny/zero height, and a
         # pane hidden by the zoom reports zero for as long as it
@@ -2331,12 +2381,16 @@ class TrenApp(App[None]):
                 if off:
                     src.append("…… (↑ scroll to see earlier lines)\n", style="dim italic")
                 width = _gutter_width(len(lines)) if self.line_numbers else 0
+                states = self._source_line_states(("file", file), lines)
                 for i, line in enumerate(view):
                     abs_i = off + i + 1
                     style = "bold #ffa62b" if lo <= abs_i <= hi else "dim white"
                     if width:
                         src.append(f"{abs_i:>{width}} ", style="dim")
-                    src.append(f"{line}\n", style=style)
+                    spans, _ = tokenize_line(line, states[off + i])
+                    _append_source_line(
+                        src, line, style, self._code_color, spans
+                    )
                 return src
             if scope is None or not scope.rtl:
                 src.append(f"(cannot read {file})\n", style="dim italic")
@@ -2353,12 +2407,16 @@ class TrenApp(App[None]):
             if off:
                 src.append("…… (↑ scroll to see earlier lines)\n", style="dim italic")
             width = _gutter_width(len(rtl)) if self.line_numbers else 0
+            states = self._source_line_states(("rtl", scope.name), rtl)
             for i, line in enumerate(view):
                 abs_i = i + 1 + off
                 style = "bold #ffa62b" if lo <= abs_i <= hi else "dim white"
                 if width:
                     src.append(f"{abs_i:>{width}} ", style="dim")
-                src.append(f"{line}\n", style=style)
+                spans, _ = tokenize_line(line, states[abs_i - 1])
+                _append_source_line(
+                    src, line, style, self._code_color, spans
+                )
         return src
 
     def _render_trace_pane(self) -> RichText:

@@ -72,6 +72,18 @@ def _numbered_rows(text: str, number: int, content: str) -> list[str]:
     return found
 
 
+def _span_style(text, needle: str) -> str | None:
+    """Style of the span covering the first occurrence of `needle`."""
+    start = text.plain.find(needle)
+    if start == -1:
+        return None
+    end = start + len(needle)
+    for span in text.spans:
+        if span.start <= start and end <= span.end:
+            return str(span.style)
+    return None
+
+
 async def drive_fixture() -> None:
     """Fixture path, IR-loaded tree + source spans, verified keys."""
     app = TrenApp(
@@ -839,6 +851,21 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         assert app._focus == ("tests/rtl/demo.sv", 24, 24), f"port op focus: {app._focus}"
         assert "input  logic [3:0]   op," in str(source.content), "op declaration not shown"
         assert status_path(app) == "top.u_core.u_alu0.op", f"port leaf status: {status_path(app)!r}"
+        # source comment spans: the module comment keeps its plain text and
+        # paints a different style from the code line below it
+        source_text = str(source.content)
+        assert "// Black-box leaf: ports only, no body." in source_text, (
+            f"comment line not shown: {source_text[:160]!r}"
+        )
+        comment_style = _span_style(source.content, "// Black-box leaf")
+        code_style = _span_style(source.content, "module sram_stub")
+        assert comment_style is not None, "comment span missing"
+        assert code_style is not None, "code span missing"
+        assert comment_style != code_style, (
+            f"comment style {comment_style!r} must differ from code {code_style!r}"
+        )
+        assert "dim white" in comment_style, comment_style
+        assert app._code_color in code_style, code_style
         rows = app._source_widget.size.height or 30
         assert app.src_offset + 1 <= 24 <= app.src_offset + rows, (
             f"port declaration out of view: offset {app.src_offset}"
