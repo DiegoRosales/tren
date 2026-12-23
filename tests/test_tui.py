@@ -49,6 +49,7 @@ from tren.ir import (
     Instance,
     Net,
     NetConnectivity,
+    Param,
     Port,
     Scope,
 )
@@ -61,6 +62,12 @@ from tren.welcome import LaunchRequest  # noqa: E402
 from tren.tui import (
     AddSourcesScreen,
     DesignFileScreen,
+    SECTION_LOCAL_PARAMETERS,
+    SECTION_PARAMETERS,
+    SECTION_PORTS,
+    SECTION_SIGNALS,
+    SIGNAL_REG_COLOR,
+    SIGNAL_WIRE_COLOR,
     DesignReloadScreen,
     PROJECT_MODIFIED_MARK,
     ResolveKeepScreen,
@@ -77,9 +84,17 @@ from tren.tui import (
     _src_focus,
     _top_candidates,
     _window_start,
+    build_signals_rows,
+    default_signals_selection,
     load_design,
     net_leaf_label,
     port_leaf_label,
+    port_type_name,
+    signal_nets,
+    signal_type_color,
+    signals_port_head,
+    signals_port_label,
+    signals_section_of_key,
 )
 
 
@@ -611,6 +626,516 @@ class SearchWindowStartTests(unittest.TestCase):
     def test_even_window_window_rounds_down(self) -> None:
         # 200 // 2 = 100 rows above; the cursor sits just past the middle
         self.assertEqual(_window_start(299, 400, 200), 199)
+
+
+class SignalsRowModelTests(unittest.TestCase):
+    """Pure row model for the Signals pane."""
+
+    @staticmethod
+    def _scope() -> Scope:
+        return Scope(
+            name="top",
+            module="top",
+            params=(
+                Param(name="W", value="32'd32", default="8", type="int"),
+                Param(
+                    name="OP",
+                    value="4'b11",
+                    kind="localparam",
+                    type="logic [3:0]",
+                ),
+            ),
+            ports=(
+                Port(name="a", direction="in", width=8),
+                Port(name="y", direction="out", width=8),
+            ),
+            nets=(
+                Net(name="a", width=8),
+                Net(name="x", width=8),
+                Net(name="y", width=8),
+            ),
+        )
+
+    def test_sections_headers_counts_and_port_filtering(self) -> None:
+        rows = build_signals_rows(self._scope(), set())
+        self.assertEqual(
+            [(row.kind, row.section, row.key) for row in rows],
+            [
+                ("header", SECTION_PARAMETERS, ("header", SECTION_PARAMETERS)),
+                ("parameter", SECTION_PARAMETERS, ("parameter", "W")),
+                (
+                    "header",
+                    SECTION_LOCAL_PARAMETERS,
+                    ("header", SECTION_LOCAL_PARAMETERS),
+                ),
+                (
+                    "parameter",
+                    SECTION_LOCAL_PARAMETERS,
+                    ("localparam", "OP"),
+                ),
+                ("header", SECTION_PORTS, ("header", SECTION_PORTS)),
+                ("port", SECTION_PORTS, ("port", "a")),
+                ("port", SECTION_PORTS, ("port", "y")),
+                ("header", SECTION_SIGNALS, ("header", SECTION_SIGNALS)),
+                ("signal", SECTION_SIGNALS, ("net", "x")),
+            ],
+        )
+        headers = {row.section: row for row in rows if row.kind == "header"}
+        self.assertEqual(headers[SECTION_PARAMETERS].count, 1)
+        self.assertEqual(headers[SECTION_LOCAL_PARAMETERS].count, 1)
+        self.assertEqual(headers[SECTION_PORTS].count, 2)
+        self.assertEqual(headers[SECTION_SIGNALS].count, 1)
+        params = {
+            row.key: row.param for row in rows if row.kind == "parameter"
+        }
+        self.assertEqual(params[("parameter", "W")].type, "int")
+        self.assertEqual(params[("localparam", "OP")].type, "logic [3:0]")
+        self.assertEqual(
+            [net.name for net in signal_nets(self._scope())], ["x"]
+        )
+
+    def test_empty_sections_show_headers_and_none(self) -> None:
+        rows = build_signals_rows(Scope(name="top", module="top"), set())
+        self.assertEqual(
+            [(row.section, row.kind) for row in rows],
+            [
+                (SECTION_PARAMETERS, "header"),
+                (SECTION_PARAMETERS, "empty"),
+                (SECTION_LOCAL_PARAMETERS, "header"),
+                (SECTION_LOCAL_PARAMETERS, "empty"),
+                (SECTION_PORTS, "header"),
+                (SECTION_PORTS, "empty"),
+                (SECTION_SIGNALS, "header"),
+                (SECTION_SIGNALS, "empty"),
+            ],
+        )
+        self.assertTrue(
+            all(row.count == 0 for row in rows if row.kind == "header")
+        )
+
+    def test_collapsed_section_keeps_header_and_hides_rows(self) -> None:
+        rows = build_signals_rows(self._scope(), {SECTION_PORTS})
+        self.assertFalse(
+            any(row.kind == "port" for row in rows), rows
+        )
+        ports_header = next(
+            row
+            for row in rows
+            if row.kind == "header" and row.section == SECTION_PORTS
+        )
+        self.assertEqual(ports_header.count, 2)
+        rows = build_signals_rows(
+            Scope(name="top", module="top"),
+            {SECTION_SIGNALS},
+        )
+        self.assertFalse(
+            any(row.section == SECTION_SIGNALS and row.kind == "empty"
+                for row in rows),
+            rows,
+        )
+
+    def test_default_selection_prefers_visible_port_then_signal(self) -> None:
+        scope = self._scope()
+        self.assertEqual(
+            default_signals_selection(scope, set()), ("port", "a")
+        )
+        self.assertEqual(
+            default_signals_selection(scope, {SECTION_PORTS}),
+            ("header", SECTION_PORTS),
+        )
+        no_ports = Scope(
+            name="top", module="top", nets=(Net(name="x", width=8),)
+        )
+        self.assertEqual(
+            default_signals_selection(no_ports, set()), ("net", "x")
+        )
+        self.assertEqual(
+            default_signals_selection(no_ports, {SECTION_SIGNALS}),
+            ("header", SECTION_SIGNALS),
+        )
+        empty = Scope(name="top", module="top")
+        self.assertEqual(
+            default_signals_selection(empty, set()),
+            ("header", SECTION_PARAMETERS),
+        )
+
+    def test_selection_section_mapping(self) -> None:
+        self.assertEqual(
+            signals_section_of_key(("port", "a")), SECTION_PORTS
+        )
+        self.assertEqual(
+            signals_section_of_key(("net", "x")), SECTION_SIGNALS
+        )
+        self.assertEqual(
+            signals_section_of_key(("parameter", "W")), SECTION_PARAMETERS
+        )
+        self.assertEqual(
+            signals_section_of_key(("localparam", "OP")),
+            SECTION_LOCAL_PARAMETERS,
+        )
+        self.assertEqual(
+            signals_section_of_key(("header", "signals")), "signals"
+        )
+
+    def test_port_row_label_format(self) -> None:
+        self.assertEqual(
+            signals_port_label(
+                Port(
+                    name="down",
+                    direction="in",
+                    width=7,
+                    range="[7:1]",
+                    type="logic [7:1]",
+                )
+            ),
+            "in [7:1] down (logic)",
+        )
+        self.assertEqual(
+            signals_port_label(
+                Port(
+                    name="y",
+                    direction="out",
+                    width=8,
+                    type="logic [7:0]",
+                )
+            ),
+            "out [7:0] y (logic)",
+        )
+        self.assertEqual(
+            signals_port_label(
+                Port(name="sc", direction="in", width=1, type="logic")
+            ),
+            "in sc (logic)",
+        )
+        self.assertEqual(
+            signals_port_label(Port(name="din", direction="unknown", width=8)),
+            "unknown [7:0] din",
+        )
+        self.assertEqual(port_type_name("logic [7:0]"), "logic")
+        self.assertEqual(port_type_name("logic [3:0][7:0]"), "logic")
+        self.assertEqual(port_type_name("int"), "int")
+        self.assertIsNone(port_type_name(None))
+        self.assertEqual(
+            signals_port_head(
+                Port(name="a", direction="in", width=8, range="[7:1]")
+            ),
+            "in [7:1] a",
+        )
+
+    def test_signal_type_color_distinguishes_wire_and_reg(self) -> None:
+        self.assertEqual(
+            signal_type_color(Net(name="w", width=8, type="wire [7:0]")),
+            SIGNAL_WIRE_COLOR,
+        )
+        self.assertEqual(
+            signal_type_color(Net(name="r", width=8, type="reg [7:0]")),
+            SIGNAL_REG_COLOR,
+        )
+        self.assertEqual(
+            signal_type_color(
+                Net(name="l", width=8, type="logic [7:0]"), "#123456"
+            ),
+            "#123456",
+        )
+        self.assertNotEqual(SIGNAL_WIRE_COLOR, SIGNAL_REG_COLOR)
+
+
+class SignalsPaneTests(unittest.IsolatedAsyncioTestCase):
+    """Signals pane behavior through the app: reset, collapse, safety."""
+
+    @staticmethod
+    def _design() -> Design:
+        top = Scope(
+            name="top",
+            module="top",
+            params=(Param(name="W", value="8"),),
+            ports=(
+                Port(name="a", direction="in", width=8),
+                Port(name="b", direction="in", width=8),
+                Port(name="c", direction="out", width=8),
+            ),
+            nets=(Net(name="x", width=8), Net(name="y", width=8)),
+            instances=(Instance(name="u_core", module="core"),),
+        )
+        core = Scope(
+            name="top.u_core",
+            module="core",
+            ports=(Port(name="d", direction="in", width=8),),
+            nets=(Net(name="q", width=8), Net(name="d", width=8)),
+        )
+        return Design(top="top", scopes=(top, core))
+
+    async def test_scope_change_resets_selection_and_yank_stays_safe(self) -> None:
+        app = TrenApp(
+            self._design(), settings=Config(yank_provider="osc52")
+        )
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause()
+            await pilot.press("3")
+            self.assertEqual(app.active, "ports")
+            self.assertEqual(app._signals_selection, ("port", "a"))
+            app._signals_selection = ("port", "c")
+            app._render_panes()
+            await pilot.press("y")
+            self.assertEqual(app.yanked[-1], "top.c")
+
+            self.assertTrue(app._select_path("top.u_core"))
+            await pilot.pause()
+            self.assertEqual(app._signals_selection, ("port", "d"))
+            yanked = len(app.yanked)
+            await pilot.press("y")
+            self.assertEqual(len(app.yanked), yanked + 1)
+            self.assertEqual(app.yanked[-1], "top.u_core.d")
+
+            app._signals_selection = ("port", "gone")
+            app._render_panes()
+            self.assertEqual(app._signals_selection, ("header", SECTION_PORTS))
+            yanked = len(app.yanked)
+            await pilot.press("y")
+            self.assertEqual(len(app.yanked), yanked)
+
+    async def test_collapse_state_is_shared_and_selection_goes_to_header(self) -> None:
+        app = TrenApp(
+            self._design(), settings=Config(yank_provider="osc52")
+        )
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause()
+            await pilot.press("3")
+            self.assertEqual(app._signals_selection, ("port", "a"))
+            await pilot.press("h")
+            self.assertEqual(app._signals_selection, ("header", SECTION_PORTS))
+            self.assertIn(SECTION_PORTS, app._signals_collapsed)
+            self.assertIsNone(app._signals_row(("port", "a")))
+            yanked = len(app.yanked)
+            await pilot.press("y")
+            self.assertEqual(len(app.yanked), yanked)
+            self.assertEqual(app.yanked, [])
+
+            self.assertTrue(app._select_path("top.u_core"))
+            await pilot.pause()
+            self.assertEqual(app.active, "ports")
+            self.assertEqual(app._signals_selection, ("header", SECTION_PORTS))
+            await pilot.press("right")
+            self.assertNotIn(SECTION_PORTS, app._signals_collapsed)
+            self.assertEqual(app._signals_selection, ("header", SECTION_PORTS))
+            await pilot.press("j")
+            self.assertEqual(app._signals_selection, ("port", "d"))
+            await pilot.press("left")
+            self.assertEqual(app._signals_selection, ("header", SECTION_PORTS))
+            await pilot.press("enter")
+            self.assertNotIn(SECTION_PORTS, app._signals_collapsed)
+
+            app._signals_selection = ("header", SECTION_SIGNALS)
+            app._render_panes()
+            await pilot.press("enter")
+            self.assertIn(SECTION_SIGNALS, app._signals_collapsed)
+            self.assertTrue(app._select_path("top"))
+            await pilot.pause()
+            self.assertIn(SECTION_SIGNALS, app._signals_collapsed)
+            self.assertIsNone(app._signals_row(("net", "x")))
+
+    async def test_non_traceable_rows_do_not_fall_back_to_tree_actions(self) -> None:
+        app = TrenApp(
+            self._design(), settings=Config(yank_provider="osc52")
+        )
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause()
+            self.assertTrue(app._select_path("top", "x"))
+            await pilot.press("3")
+            app._signals_selection = ("header", SECTION_PARAMETERS)
+            app._render_panes()
+            self.assertIsNone(app._selection_net())
+            await pilot.press("d")
+            self.assertFalse(app._trace_open)
+            yanked = len(app.yanked)
+            await pilot.press("y")
+            self.assertEqual(len(app.yanked), yanked)
+            focus_before = app._focus
+            await pilot.press("enter")
+            self.assertIn(SECTION_PARAMETERS, app._signals_collapsed)
+            await pilot.press("enter")
+            self.assertNotIn(SECTION_PARAMETERS, app._signals_collapsed)
+            self.assertEqual(app._focus, focus_before)
+            app.editor_target = "unchanged"
+            await pilot.press("e")
+            self.assertEqual(app.editor_target, "unchanged")
+
+            app._signals_selection = ("parameter", "W")
+            app._render_panes()
+            self.assertIsNone(app._selection_net())
+            await pilot.press("y")
+            self.assertEqual(len(app.yanked), yanked)
+            await pilot.press("e")
+            self.assertEqual(app.editor_target, "unchanged")
+
+    async def test_unknown_direction_and_blackbox_sections(self) -> None:
+        scope = Scope(
+            name="u_ip",
+            module="ip",
+            blackbox=True,
+            unresolved=True,
+            ports=(Port(name="din", direction="unknown", width=8),),
+        )
+        app = TrenApp(
+            Design(top="u_ip", scopes=(scope,)), settings=Config()
+        )
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.press("3")
+            await pilot.pause()
+            text = str(app.query_one("#ports").content)
+            self.assertIn("BLACK BOX", text)
+            self.assertIn("Local Parameters (0)", text)
+            self.assertIn("Ports (1)", text)
+            self.assertIn("Signals (0)", text)
+            self.assertIn("(none)", text)
+            self.assertIn("unknown [7:0] din", text)
+
+    async def test_parameter_types_local_params_ports_and_signal_colors(self) -> None:
+        scope = Scope(
+            name="top",
+            module="top",
+            params=(
+                Param(
+                    name="W",
+                    value="32'd32",
+                    default="8",
+                    type="int",
+                ),
+                Param(
+                    name="OP",
+                    value="4'b11",
+                    default="3",
+                    kind="localparam",
+                    type="logic [3:0]",
+                ),
+            ),
+            ports=(
+                Port(
+                    name="a",
+                    direction="in",
+                    width=7,
+                    range="[7:1]",
+                    type="logic [7:1]",
+                ),
+            ),
+            nets=(
+                Net(name="w0", width=8, type="wire [7:0]"),
+                Net(name="r0", width=8, type="reg [7:0]"),
+                Net(name="l0", width=8, type="logic [7:0]"),
+            ),
+        )
+        app = TrenApp(
+            Design(top="top", scopes=(scope,)), settings=Config()
+        )
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.press("3")
+            await pilot.pause()
+            widget = app.query_one("#ports")
+            text = str(widget.content)
+            self.assertIn("Parameters (1)", text)
+            self.assertIn("Local Parameters (1)", text)
+            self.assertIn("W = 32'd32 (int)", text)
+            self.assertIn("OP = 4'b11 (logic [3:0])", text)
+            self.assertIn("in [7:1] a (logic)", text)
+            self.assertNotIn("(logic [7:1])", text)
+
+            app._signals_selection = ("localparam", "OP")
+            app._render_panes()
+            await pilot.press("h")
+            self.assertIn(SECTION_LOCAL_PARAMETERS, app._signals_collapsed)
+            self.assertEqual(
+                app._signals_selection,
+                ("header", SECTION_LOCAL_PARAMETERS),
+            )
+            self.assertIsNone(app._signals_row(("localparam", "OP")))
+            await pilot.press("l")
+            self.assertNotIn(SECTION_LOCAL_PARAMETERS, app._signals_collapsed)
+            self.assertIsNotNone(app._signals_row(("localparam", "OP")))
+            app._signals_selection = ("port", "a")
+            app._render_panes()
+
+            plain = str(widget.content)
+            spans = widget.content.spans
+
+            def style_of(needle: str) -> str:
+                start = plain.index(needle)
+                for span in spans:
+                    if span.start <= start < span.end:
+                        return str(span.style)
+                return ""
+
+            self.assertEqual(style_of("w0"), SIGNAL_WIRE_COLOR)
+            self.assertEqual(style_of("r0"), SIGNAL_REG_COLOR)
+            self.assertNotEqual(style_of("w0"), style_of("r0"))
+            self.assertIn("italic", style_of("(logic)"))
+
+    async def test_selecting_parameters_highlights_declarations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "p.sv").write_text(
+                "module top;\n"
+                "  parameter int W = 8;\n"
+                "  localparam logic [3:0] OP = 3;\n"
+                "endmodule\n"
+            )
+            scope = Scope(
+                name="top",
+                module="top",
+                src="p.sv:1",
+                params=(
+                    Param(name="W", value="8", type="int", src="p.sv:2"),
+                    Param(
+                        name="OP",
+                        value="3",
+                        kind="localparam",
+                        type="logic [3:0]",
+                        src="p.sv:3",
+                    ),
+                ),
+            )
+            app = TrenApp(
+                Design(top="top", scopes=(scope,)), root=root, settings=Config()
+            )
+            async with app.run_test(size=(80, 20)) as pilot:
+                await pilot.press("3")
+                await pilot.pause()
+                await pilot.press("j")
+                await pilot.pause()
+                self.assertEqual(app._signals_selection, ("parameter", "W"))
+                self.assertEqual(app._focus, ("p.sv", 2, 2))
+                await pilot.press("j")
+                await pilot.press("j")
+                await pilot.pause()
+                self.assertEqual(app._signals_selection, ("localparam", "OP"))
+                self.assertEqual(app._focus, ("p.sv", 3, 3))
+                source = app.query_one("#source")
+                content = str(source.content)
+                self.assertIn("localparam logic [3:0] OP = 3;", content)
+
+    async def test_scroll_window_keeps_the_selected_row_visible(self) -> None:
+        ports = tuple(
+            Port(name=f"p{i}", direction="in", width=8) for i in range(12)
+        )
+        top = Scope(
+            name="top",
+            module="top",
+            ports=ports,
+            nets=tuple(Net(name=f"n{i}", width=8) for i in range(12)),
+        )
+        app = TrenApp(Design(top="top", scopes=(top,)), settings=Config())
+        async with app.run_test(size=(60, 9)) as pilot:
+            await pilot.pause()
+            await pilot.press("3")
+            for _ in range(8):
+                await pilot.press("pagedown")
+            await pilot.pause()
+            self.assertGreater(app._signals_scroll, 0)
+            text = str(app.query_one("#ports").content)
+            selected = app._signals_selection
+            self.assertIsNotNone(selected)
+            self.assertEqual(selected, ("net", "n11"))
+            self.assertIn("n11", text)
+            self.assertNotIn("Parameters (0)", text)
 
 
 class UnresolvedHierarchyTests(unittest.IsolatedAsyncioTestCase):

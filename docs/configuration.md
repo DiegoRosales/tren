@@ -44,7 +44,7 @@ the command and names the file and the key.
 Each `tui.hierarchy` colour key takes `theme`, `none`, a Textual colour name,
 or a hex value. A theme colour is lightened when needed for contrast. An
 explicit colour is used as written. While hierarchy colouring is enabled, the
-I/O pane uses the same port colours.
+Signals pane uses the same port colours.
 
 Example project file:
 

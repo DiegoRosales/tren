@@ -201,6 +201,18 @@ for name, expected in (
     else:
         print(f"  status after Y -> {name}: {text!r}")
 
+# The Signals pane renders its section text and markers on a real terminal.
+sig_lines = [
+    SGR.sub("", line)
+    for line in (tmp / "pane-3.ansi").read_text().splitlines()
+]
+sig_text = "\n".join(sig_lines)
+for expected in ("Parameters (", "Local Parameters (", "Ports (", "Signals (", "(none)", "in [31:0] a (logic)", "▸ "):
+    if expected not in sig_text:
+        failures.append(f"Signals pane render is missing {expected!r}")
+    else:
+        print(f"  Signals pane render contains {expected!r}")
+
 # the comment row and the code row below it must paint different foregrounds
 # on both the active and the idle source pane
 for label, name in (

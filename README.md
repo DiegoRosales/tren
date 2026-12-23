@@ -148,15 +148,23 @@ on each run; `--nolog` turns it off, `--log PATH` moves it, and
 ### The screen
 
 The screen has three panes: the hierarchy tree, the focused RTL source, and
-module parameters and ports. Select a pane with `1`, `2`, or `3`. The active
-pane is darker than the other panes. Press `z` to zoom it.
+the Signals pane. Select a pane with `1`, `2`, or `3`. The active pane is
+darker than the other panes. Press `z` to zoom it.
 
 The tree starts at the top module. Expand scopes to see their child scopes,
 ports, and nets. Selecting a module shows its instantiation in the parent;
-the top module opens at its declaration. Selecting a port or net shows its
-declaration. The source pane colours `//` line comments and `/* ... */` block
-comments differently from code. The I/O pane shows resolved parameter values
-and port directions.
+the top module opens at its declaration. Selecting a parameter, port, signal,
+or net shows its declaration. The source pane colours `//` line comments and
+`/* ... */` block comments differently from code. The Signals pane shows
+Parameters, Local Parameters, Ports, and Signals sections with row counts. Each
+section starts expanded. Press `enter` on a header to toggle it, or `h`/`l` to
+collapse or expand it. Parameter rows show the declared type, resolved value,
+and default. Port rows read as `<direction> <range> <name> (<type>)`; the
+parenthesized type is italic and omits the width. The Signals section lists
+internal nets, leaves port nets under Ports, and colours wire and reg nets
+differently. Selecting a parameter, port, or signal row highlights its
+declaration in the source pane. The pane keeps the selected row visible when
+the rows exceed the pane height.
 
 The `?` key opens a cheatsheet. The full key map is below.
 
@@ -174,15 +182,15 @@ pane.
 
 | Key | Effect |
 |---|---|
-| `1` `2` `3` | select the tree / source / I/O pane |
+| `1` `2` `3` | select the tree / source / Signals pane |
 | `z` | zoom the active pane to the full width, or restore the three columns |
 | `n` | toggle line numbers in the RTL view |
-| `j` `k` | move down/up: in the tree, through the visible nodes; in source, scroll; in I/O, select a port |
-| `pageup` `pagedown` | move a screen up/down in the active pane: in the tree, jump to the next/previous page of nodes; in source, scroll a screen; in I/O, select a port a page away |
-| `l` | tree: expand the highlighted scope (reveal its children) |
-| `h` | tree: collapse the highlighted scope (hide its children) |
+| `j` `k` | move down/up: in the tree, through the visible nodes; in source, scroll; in Signals, move through the visible rows |
+| `pageup` `pagedown` | move a screen up/down in the active pane: in the tree, jump to the next/previous page of nodes; in source, scroll a screen; in Signals, move a page through the rows and clamp at the ends |
+| `l` | tree: expand the highlighted scope (reveal its children); Signals: expand the selected section header |
+| `h` | tree: collapse the highlighted scope (hide its children); Signals: collapse the section of the selected row |
 | `arrows` | aliases: down/up = j/k, right/left = l/h |
-| `enter` | show the selection in the centre RTL pane with context - tree, the highlighted module; I/O, the selected port's declaration |
+| `enter` | show the selection in the centre RTL pane with context - tree, the highlighted module; Signals, toggle a section header or focus a port or signal declaration |
 | `ctrl+u` | tree: step up one level, current scope first - a port/net leaf jumps to its own module, a module row to its parent |
 | `/` | open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump) |
 | `a` | add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once |

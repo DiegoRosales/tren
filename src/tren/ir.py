@@ -111,6 +111,8 @@ class Param:
     value: str = ""
     default: str | None = None
     kind: str = "parameter"  # parameter | localparam
+    type: str | None = None  # declared type as written, e.g. "int"
+    src: str | None = None  # declaration span
 
     @property
     def overridden(self) -> bool:
@@ -307,7 +309,7 @@ def schema_id() -> str:
     a field and every blob in the wild keeps hitting, answering the new field
     with None forever. That is not hypothetical — `Port.type` (the slang
     overlay) landed exactly that way, and this repo's own
-    `.cache/tren` was still serving `type=None` for every port, so the I/O pane
+    `.cache/tren` was still serving `type=None` for every port, so the Signals pane
     showed no types on any machine with a warm cache.
 
     Derived from the dataclass graph rooted at `Design` — every field name with
@@ -437,7 +439,7 @@ def design_from_fixture(path: str | Path) -> Design:
                 blackbox=bool(s.get("blackbox", False)),
                 unresolved=bool(s.get("unresolved", False)),
                 params=tuple(
-                    Param(name=p["name"], value=p.get("value", ""), default=p.get("default"), kind=p.get("kind", "parameter"))
+                    Param(name=p["name"], value=p.get("value", ""), default=p.get("default"), kind=p.get("kind", "parameter"), type=p.get("type"), src=p.get("src"))
                     for p in s.get("params", [])
                 ),
                 ports=tuple(
@@ -468,7 +470,7 @@ def design_from_fixture(path: str | Path) -> Design:
                     Instance(
                         name=i["name"],
                         module=i["module"],
-                        params=tuple(Param(name=p["name"], value=p.get("value", "")) for p in i.get("params", [])),
+                        params=tuple(Param(name=p["name"], value=p.get("value", ""), type=p.get("type"), src=p.get("src")) for p in i.get("params", [])),
                         blackbox=bool(i.get("blackbox", False)),
                         src=i.get("src"),
                     )

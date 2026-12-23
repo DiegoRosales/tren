@@ -19,7 +19,7 @@ dependencies = [
     # (Tree line cache, focus behaviour), so the floor is not decorative.
     "textual>=8.2",
     # Imported directly, not just through textual: tui.py builds rich.text.Text
-    # for the source and I/O panes.
+    # for the source and Signals panes.
     "rich>=13.0",
 ]
 

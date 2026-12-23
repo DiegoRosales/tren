@@ -59,7 +59,7 @@ behaviour of the backends lives in `docs/verification.md` and the sibling
 
 | Concept | What it does | Component | Location |
 |---|---|---|---|
-| Three-pane screen | Scope tree, focused RTL source and module I/O share one row. | textual (dev shell), `tui` | `src/tren/tui.py`, `TrenApp` |
+| Three-pane screen | Scope tree, focused RTL source and Signals pane share one row. | textual (dev shell), `tui` | `src/tren/tui.py`, `TrenApp` |
 | Lazy scope population | Tree nodes are added on demand when a scope expands; the whole graph is never materialised. | `tui` | `tui.py:_ensure_children`, `_visible`, `_find_scope_node` |
 | Source-span parsing | Reads both backend spellings (`file:line.col` from yosys, `file:line:col` from slang) into one `(file, lo, hi)`. | `tui` | `tui.py:_parse_src` |
 | Focus band and auto-follow | The source pane keeps the focused range visible and re-centres only on a new focus. | `tui` | `tui.py:_follow`, `_render_source` |

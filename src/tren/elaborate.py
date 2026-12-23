@@ -817,6 +817,7 @@ def _parse_ast_decls(
                     "default": _decl_default(lines_for(src), src),
                     "isLocal": bool(m.get("isLocal")),
                     "src": src,
+                    "type": _type_string(m.get("type")),
                 }
             elif kind == "Port":
                 direction = {
@@ -1090,6 +1091,8 @@ def _params_for(
                 value=value,
                 default=d.get("default"),
                 kind=kind,
+                type=d.get("type"),
+                src=d.get("src"),
             )
         )
     return tuple(params)

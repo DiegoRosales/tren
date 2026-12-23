@@ -88,15 +88,15 @@ COMMAND_EXCLUDED_ACTIONS: frozenset[str] = frozenset(
 
 
 SCREEN_KEYS: tuple[KeyDoc, ...] = (
-    KeyDoc("1 2 3", "select the tree / source / I/O pane"),
+    KeyDoc("1 2 3", "select the tree / source / Signals pane"),
     KeyDoc("z", "zoom the active pane to the full width, or restore the three columns"),
     KeyDoc("n", "toggle line numbers in the RTL view"),
-    KeyDoc("j k", "move down/up: in the tree, through the visible nodes; in source, scroll; in I/O, select a port"),
-    KeyDoc("pageup pagedown", "move a screen up/down in the active pane: in the tree, jump to the next/previous page of nodes; in source, scroll a screen; in I/O, select a port a page away"),
-    KeyDoc("l", "tree: expand the highlighted scope (reveal its children)"),
-    KeyDoc("h", "tree: collapse the highlighted scope (hide its children)"),
+    KeyDoc("j k", "move down/up: in the tree, through the visible nodes; in source, scroll; in Signals, move through the visible rows"),
+    KeyDoc("pageup pagedown", "move a screen up/down in the active pane: in the tree, jump to the next/previous page of nodes; in source, scroll a screen; in Signals, move a page through the rows and clamp at the ends"),
+    KeyDoc("l", "tree: expand the highlighted scope (reveal its children); Signals: expand the selected section header"),
+    KeyDoc("h", "tree: collapse the highlighted scope (hide its children); Signals: collapse the section of the selected row"),
     KeyDoc("arrows", "aliases: down/up = j/k, right/left = l/h"),
-    KeyDoc("enter", "show the selection in the centre RTL pane with context - tree, the highlighted module; I/O, the selected port's declaration"),
+    KeyDoc("enter", "show the selection in the centre RTL pane with context - tree, the highlighted module; Signals, toggle a section header or focus a port or signal declaration"),
     KeyDoc("ctrl+u", "tree: step up one level, current scope first - a port/net leaf jumps to its own module, a module row to its parent"),
     KeyDoc("/", "open the global search: fuzzy find over modules, instances, ports, nets and files (type to filter, enter to commit, n/N next/prev match, tab switches results/matched-lines pane, ctrl+enter to jump)"),
     KeyDoc("a", "add source files as one batch: type a path and press enter to add it, press ctrl+f to pick files with fzf, then ctrl+enter (or enter on an empty line) to re-elaborate once"),

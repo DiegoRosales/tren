@@ -92,7 +92,7 @@ async def drive_fixture() -> None:
     async with app.run_test(size=(110, 32)) as pilot:
         tree = app._tree()
         source: Static = app.query_one("#source")
-        ports: Static = app.query_one("#ports")
+        signals: Static = app.query_one("#ports")
         # the centre column is the source pane's container: zoom width and
         # the display toggle live on it, while the source Static holds the
         # text (the trace pane appears below it while a trace is open)
@@ -159,16 +159,16 @@ async def drive_fixture() -> None:
             "does not hold the focused line 77"
         )
 
-        # right pane must show core's I/O
-        ports_text = str(ports.content)
+        # right pane shows core's Parameters, Ports, and Signals sections
+        signals_text = str(signals.content)
         for expected in ("a", "alu_result"):
-            assert expected in ports_text, f"ports pane missing {expected}: {ports_text!r}"
+            assert expected in signals_text, f"Signals pane missing {expected}: {signals_text!r}"
 
         # a user cut takes the warning kind and keeps its marker; a second
         # cut returns the row to the instance kind
         await pilot.press("X")
         assert app._node_kind(app._current_node) == "blackbox"
-        assert "USER CUT" in str(ports.content)
+        assert "USER CUT" in str(signals.content)
         await pilot.press("X")
         assert app._node_kind(app._current_node) == "scope"
 
@@ -230,17 +230,32 @@ async def drive_fixture() -> None:
         assert app.src_offset == max(0, page_down_offset - tree_rows), \
             f"pageup in source should restore: {app.src_offset}"
 
-        # in I/O, a page moves the port selection (wrapping, like j/k)
+        # in Signals, a page moves the selection and clamps at both ends
         await pilot.press("3")
-        assert app.active == "ports", "3 should activate the ports pane"
-        port_rows = app._page_rows()
-        before = app.port_index
+        assert app.active == "ports", "3 should activate the Signals pane"
+        keys = app._signals_keys()
+        before_selection = app._signals_selection
         await pilot.press("pagedown")
-        assert app.port_index == (before + port_rows) % len(app.pane_ports), \
-            f"pagedown in I/O: {app.port_index}"
+        assert app._signals_selection == keys[-1], (
+            f"pagedown in Signals should clamp at the last row: "
+            f"{app._signals_selection}"
+        )
         await pilot.press("pageup")
-        assert app.port_index == before, \
-            f"pageup in I/O should restore: {app.port_index}"
+        assert app._signals_selection == keys[0], (
+            f"pageup in Signals should clamp at the first row: "
+            f"{app._signals_selection}"
+        )
+        app._signals_selection = before_selection
+        await pilot.press("j")  # restore and prove j moves again
+        assert app._signals_selection == keys[
+            (keys.index(before_selection) + 1) % len(keys)
+        ]
+        app._signals_selection = before_selection
+        await pilot.press("k")
+        assert app._signals_selection == keys[
+            (keys.index(before_selection) - 1) % len(keys)
+        ]
+        app._signals_selection = before_selection
 
         # j -> first port leaf under u_core; panes stay on core
         await pilot.press("1")  # back to the tree pane after the page tests
@@ -294,7 +309,7 @@ async def drive_fixture() -> None:
         assert "core" in str(source.content).lower(), "enter did not show core RTL"
         assert status_path(app) == "core", f"status after enter: {status_path(app)!r}"
 
-        # pane selection: 2 routes j to source scroll, 3 to ports selection
+        # pane selection: 2 routes j to source scroll, 3 to Signals selection
         await pilot.press("2")
         assert app.active == "source", "pressing 2 should activate the source pane"
         prev_offset = app.src_offset
@@ -306,21 +321,28 @@ async def drive_fixture() -> None:
         await pilot.press("up")
         assert app.src_offset == prev_offset + 1, "up should scroll the source pane back"
 
+        app._signals_selection = ("port", "a")
         await pilot.press("3")
-        assert app.active == "ports", "pressing 3 should activate the ports pane"
+        assert app.active == "ports", "pressing 3 should activate the Signals pane"
         await pilot.press("j")
-        assert app.port_index == 1, "j in ports pane should move the I/O selection"
+        assert app._signals_selection == ("port", "b"), (
+            f"j in Signals should move the selection: {app._signals_selection}"
+        )
         await pilot.press("y")
-        assert "b" in app.yanked[-1], f"yank in ports pane should name the selected port: {app.yanked[-1]}"
-        # the arrows move the I/O selection too
-        before = app.port_index
+        assert app.yanked[-1] == "core.b", (
+            f"yank in Signals should name the selected port: {app.yanked[-1]}"
+        )
+        # the arrows move the Signals selection too
         await pilot.press("down")
-        assert app.port_index == (before + 1) % len(app.pane_ports), \
-            f"down should move the I/O selection: {app.port_index}"
+        assert app._signals_selection == ("port", "alu_result"), (
+            f"down should move the Signals selection: {app._signals_selection}"
+        )
         await pilot.press("up")
-        assert app.port_index == before, f"up should move it back: {app.port_index}"
+        assert app._signals_selection == ("port", "b"), (
+            f"up should move it back: {app._signals_selection}"
+        )
 
-        # enter in the I/O pane acts on the pane's selected port.
+        # enter in Signals acts on the pane's selected port.
         # Fixture ports carry no src, so the enclosing scope's inline RTL
         # keeps the pane - the fallback a tree port leaf gets.
         await pilot.press("enter")
@@ -339,7 +361,7 @@ async def drive_fixture() -> None:
         # real-terminal check (tools/pane_cue_capture.sh), because textual's
         # Tree caches rendered lines and used to keep the old background.
         panes = {"1": "tree", "2": "source", "3": "ports"}
-        widgets = {"tree": tree, "source": centre, "ports": ports}
+        widgets = {"tree": tree, "source": centre, "ports": signals}
         for key, expected_active in panes.items():
             await pilot.press(key)
             for name, widget in widgets.items():
@@ -371,7 +393,7 @@ async def drive_fixture() -> None:
         # 1/2/3 move the zoom with the active pane (one pane is ever visible)
         await pilot.press("2")
         assert app.active == "source", "2 should activate the source pane"
-        assert centre.display and not tree.display and not ports.display, (
+        assert centre.display and not tree.display and not signals.display, (
             "the zoom should follow the active pane"
         )
 
@@ -647,6 +669,280 @@ async def drive_fixture() -> None:
         (out / "shot.svg").write_text(app.export_screenshot())
 
 
+async def drive_signals_fixture() -> None:
+    """Signals pane in fixture mode: sections, collapse, scrolling, routing."""
+    app = TrenApp(
+        load_design(), root=Path.cwd(), settings=Config(yank_provider="osc52")
+    )
+    async with app.run_test(size=(110, 32)) as pilot:
+        signals: Static = app.query_one("#ports")
+        await pilot.pause()
+        assert app._select_path("core")
+        await pilot.press("3")
+        await pilot.pause()
+        assert app.active == "ports"
+        assert app._signals_selection == ("port", "a")
+        text = str(signals.content)
+        for expected in (
+            "Parameters (1)",
+            "Local Parameters (1)",
+            "Ports (3)",
+            "Signals (2)",
+            "W = 32'd32 (int)",
+            "OP = 3 (logic [3:0])",
+            "[default 8]",
+            "in [31:0] a (logic)",
+        ):
+            assert expected in text, f"Signals pane missing {expected!r}: {text!r}"
+
+        # h on a port row collapses its section and moves to the header
+        await pilot.press("h")
+        assert "ports" in app._signals_collapsed
+        assert app._signals_selection == ("header", "ports")
+        assert app._signals_row(("port", "a")) is None
+        text = str(signals.content)
+        assert "Ports (3)" in text, f"collapsed header missing: {text!r}"
+        assert "alu_result" not in text, f"collapsed port row leaked: {text!r}"
+        await pilot.press("l")
+        assert "ports" not in app._signals_collapsed
+        assert app._signals_row(("port", "a")) is not None
+
+        # enter toggles a section header and hides or shows its rows
+        keys = app._signals_keys()
+        while app._signals_selection != ("header", "signals"):
+            await pilot.press("j")
+        assert app._signals_selection == ("header", "signals")
+        await pilot.press("enter")
+        assert "signals" in app._signals_collapsed
+        assert app._signals_row(("net", "x")) is None
+        text = str(signals.content)
+        assert "Signals (2)" in text, f"collapsed Signals header missing: {text!r}"
+        assert "r0" not in text, f"collapsed signal row leaked: {text!r}"
+        await pilot.press("enter")
+        assert "signals" not in app._signals_collapsed
+        assert app._signals_row(("net", "x")) is not None
+
+        # left/right are h/l; they act on Signals while that pane is active
+        app._signals_selection = ("port", "a")
+        app._render_panes()
+        await pilot.press("left")
+        assert "ports" in app._signals_collapsed
+        assert app._signals_selection == ("header", "ports")
+        await pilot.press("right")
+        assert "ports" not in app._signals_collapsed
+
+        # collapse state is shared across scopes; selection resets per scope
+        app._signals_selection = ("header", "signals")
+        app._render_panes()
+        await pilot.press("enter")
+        assert "signals" in app._signals_collapsed
+        assert app._select_path("top")
+        await pilot.pause()
+        assert "signals" in app._signals_collapsed
+        assert app._signals_selection == ("port", "hi")
+        assert app._signals_row(("net", "o")) is None
+        assert app._select_path("core")
+        await pilot.pause()
+        assert "signals" in app._signals_collapsed
+        assert app._signals_selection == ("port", "a")
+        app._signals_selection = ("header", "signals")
+        app._render_panes()
+        await pilot.press("enter")
+        assert "signals" not in app._signals_collapsed
+
+        # j/k wrap through visible selectable rows
+        keys = app._signals_keys()
+        app._signals_selection = keys[-1]
+        await pilot.press("j")
+        assert app._signals_selection == keys[0], app._signals_selection
+        await pilot.press("k")
+        assert app._signals_selection == keys[-1], app._signals_selection
+
+        # a scrolled window shows the selected last row and hides the top
+        small = TrenApp(
+            load_design(),
+            root=Path.cwd(),
+            settings=Config(yank_provider="osc52"),
+        )
+        async with small.run_test(size=(70, 9)) as small_pilot:
+            await small_pilot.pause()
+            assert small._select_path("core")
+            await small_pilot.press("3")
+            await small_pilot.pause()
+            await small_pilot.press("pagedown")
+            await small_pilot.pause()
+            assert small._signals_selection == ("net", "r0")
+            assert small._signals_scroll > 0
+            small_text = str(small.query_one("#ports").content)
+            assert "r0" in small_text, f"selected signal not visible: {small_text!r}"
+            assert "Parameters (1)" not in small_text, (
+                f"window did not scroll: {small_text!r}"
+            )
+
+
+async def drive_signals_real(root: Path, manifest_path: Path) -> None:
+    """Signals pane on the real demo IR: focus, trace, yank, sections."""
+    design = elaborate(load_manifest(root / manifest_path, root=root), root)
+    app = TrenApp(
+        design, root=root, settings=Config(yank_provider="osc52")
+    )
+    async with app.run_test(size=(110, 32)) as pilot:
+        source: Static = app.query_one("#source")
+        signals: Static = app.query_one("#ports")
+        await pilot.pause()
+        assert app._select_path("top.u_core")
+        await pilot.press("3")
+        await pilot.pause()
+        assert app.active == "ports"
+        text = str(signals.content)
+        for expected in (
+            "Parameters (1)",
+            "Local Parameters (1)",
+            "Ports (3)",
+            "Signals (6)",
+            "W = 32'd32 (int)",
+            "[default 8]",
+            "OP = 4'b11 (logic [3:0])",
+            "in [31:0] a (logic)",
+            "logic [31:0] x",
+        ):
+            assert expected in text, f"Signals pane missing {expected!r}: {text!r}"
+
+        # selecting a signal focuses its declaration, yanks it, and traces it
+        app._signals_selection = ("net", "x")
+        app._render_panes()
+        await pilot.press("enter")
+        assert app._focus == ("tests/rtl/demo.sv", 50, 50), app._focus
+        assert "logic [W-1:0] x, y, rd, r0;" in str(source.content)
+        await pilot.press("y")
+        assert app.yanked[-1] == "top.u_core.x", app.yanked[-1]
+        await pilot.press("d")
+        assert app._trace_open and _trace_path(app) == [("top.u_core", "x")], (
+            _trace_path(app)
+        )
+        labels = [row["label"] for row in app._trace_rows()]
+        assert any(label.startswith("o[31:0]") for label in labels), labels
+        await pilot.press("escape")
+        assert not app._trace_open
+        await pilot.press("3")
+
+        # header and parameter rows do not act on the tree selection
+        app._signals_selection = ("header", "parameters")
+        app._render_panes()
+        yanked = len(app.yanked)
+        await pilot.press("d")
+        assert not app._trace_open
+        await pilot.press("y")
+        assert len(app.yanked) == yanked
+        app.editor_target = "unchanged"
+        await pilot.press("e")
+        assert app.editor_target == "unchanged"
+        await pilot.press("enter")
+        assert "parameters" in app._signals_collapsed
+        text = str(signals.content)
+        assert "Parameters (1)" in text
+        assert "W = 32'd32" not in text, f"collapsed parameter leaked: {text!r}"
+        assert "Local Parameters (1)" in text
+        assert "OP = 4'b11" in text, "local parameter should stay visible"
+        await pilot.press("enter")
+        assert "parameters" not in app._signals_collapsed
+        assert "W = 32'd32" in str(signals.content)
+        app._signals_selection = ("parameter", "W")
+        app._render_panes()
+        await pilot.press("y")
+        assert len(app.yanked) == yanked
+        assert app._focus == ("tests/rtl/demo.sv", 45, 45), app._focus
+        assert "module core #(parameter int unsigned W = 8)" in str(
+            source.content
+        )
+        await pilot.press("enter")
+        assert app._focus == ("tests/rtl/demo.sv", 45, 45), app._focus
+        await pilot.press("d")
+        assert not app._trace_open
+
+        # selecting a local parameter highlights its declaration in source
+        app._signals_selection = ("localparam", "OP")
+        app._render_panes()
+        assert app._focus == ("tests/rtl/demo.sv", 51, 51), app._focus
+        assert "localparam logic [3:0] OP = 3;" in str(source.content)
+        await pilot.press("y")
+        assert len(app.yanked) == yanked
+        await pilot.press("enter")
+        assert app._focus == ("tests/rtl/demo.sv", 51, 51), app._focus
+
+        # collapse a section with a child selected, then reopen it
+        app._signals_selection = ("port", "b")
+        app._render_panes()
+        await pilot.press("h")
+        assert "ports" in app._signals_collapsed
+        assert app._signals_selection == ("header", "ports")
+        assert app._signals_row(("port", "b")) is None
+        assert "Ports (3)" in str(signals.content)
+        await pilot.press("l")
+        assert "ports" not in app._signals_collapsed
+        assert app._signals_row(("port", "b")) is not None
+
+        # shared collapse state and scope selection reset
+        app._signals_selection = ("header", "signals")
+        app._render_panes()
+        await pilot.press("enter")
+        assert "signals" in app._signals_collapsed
+        assert app._select_path("top")
+        await pilot.pause()
+        assert "signals" in app._signals_collapsed
+        assert app._signals_selection == ("port", "hi")
+        assert app._signals_row(("net", "o")) is None
+        assert "Signals (1)" in str(signals.content)
+        assert app._select_path("top.u_core")
+        await pilot.pause()
+        assert app._signals_selection == ("port", "a")
+        app._signals_selection = ("header", "signals")
+        app._render_panes()
+        await pilot.press("enter")
+        assert "signals" not in app._signals_collapsed
+
+        # black box: no Signals rows after port filtering
+        assert app._select_path("top.u_core.u_sram")
+        await pilot.pause()
+        text = str(signals.content)
+        assert "BLACK BOX" in text
+        assert "Local Parameters (0)" in text
+        assert "Ports (4)" in text
+        assert "Signals (0)" in text
+        assert "(none)" in text
+        assert all(row.kind != "signal" for row in app._signals_rows)
+
+        # generate scope: no ports, no signals, headers and empty markers only
+        assert app._select_path("top.u_core.g[0]")
+        await pilot.pause()
+        text = str(signals.content)
+        assert "Parameters (0)" in text
+        assert "Local Parameters (0)" in text
+        assert "Ports (0)" in text
+        assert "Signals (0)" in text
+        assert all(
+            row.kind in ("header", "empty") for row in app._signals_rows
+        )
+
+    # a scrolled window keeps the selected signal visible
+    small = TrenApp(
+        design, root=root, settings=Config(yank_provider="osc52")
+    )
+    async with small.run_test(size=(70, 10)) as pilot:
+        await pilot.pause()
+        assert small._select_path("top.u_core")
+        await pilot.press("3")
+        await pilot.pause()
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert small._signals_scroll > 0
+        text = str(small.query_one("#ports").content)
+        assert "Signals (6)" in text
+        assert "Parameters (1)" not in text, (
+            f"window did not scroll: {text!r}"
+        )
+
+
 def select_leaf(app: TrenApp, scope_path: str, kind: str, name: str) -> None:
     """Select a port/net leaf under a scope.
 
@@ -713,7 +1009,7 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
     app = TrenApp(design, root=root, settings=Config(yank_provider="osc52"))
     async with app.run_test(size=(110, 32)) as pilot:
         source: Static = app.query_one("#source")
-        ports: Static = app.query_one("#ports")
+        signals: Static = app.query_one("#ports")
 
         # the tree opens with the cursor on the top-module root row: the
         # source pane shows the top module's own text with no keypress
@@ -898,25 +1194,27 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         # the no-src fallback is exercised in drive_fixture, where ports
         # genuinely carry no src (every port in the real IR has one)
 
-        # ---- the I/O pane selection drives the centre pane -------
+        # ---- the Signals pane selection drives the centre pane -------
         await pilot.press("3")
-        assert app.active == "ports", "pressing 3 should activate the ports pane"
-        assert app.port_index == 0, f"untouched pane-3 selection: {app.port_index}"
-        port = app.pane_ports[app.port_index]
-        assert port.name == "a", f"first I/O row of u_alu0: {port.name}"
-        assert app._focus == ("tests/rtl/demo.sv", 22, 22), f"port {port.name} focus: {app._focus}"
+        assert app.active == "ports", "pressing 3 should activate the Signals pane"
+        first = app._signals_row()
+        assert first is not None and first.kind == "port", first
+        assert first.port is not None and first.port.name == "a", first
+        assert app._signals_selection == ("port", "a"), app._signals_selection
+        assert app._focus == ("tests/rtl/demo.sv", 22, 22), f"port a focus: {app._focus}"
         assert "input  logic [W-1:0] a," in str(source.content), "a declaration not shown"
         assert app.src_offset + 1 <= 22 <= app.src_offset + rows, (
             f"port declaration out of view: offset {app.src_offset}"
         )
-        # moving the I/O selection moves the highlight with it
+        # moving the Signals selection moves the highlight with it
         await pilot.press("j")
-        port = app.pane_ports[app.port_index]
-        assert port.name == "b", f"second I/O row of u_alu0: {port.name}"
-        assert app._focus == ("tests/rtl/demo.sv", 23, 23), f"port {port.name} focus: {app._focus}"
+        second = app._signals_row()
+        assert second is not None and second.kind == "port", second
+        assert second.port is not None and second.port.name == "b", second
+        assert app._focus == ("tests/rtl/demo.sv", 23, 23), f"port b focus: {app._focus}"
         assert "input  logic [W-1:0] b," in str(source.content), "b declaration not shown"
-        await pilot.press("k")  # leave the I/O selection where it started
-        assert app.port_index == 0, f"restored pane-3 selection: {app.port_index}"
+        await pilot.press("k")  # leave the Signals selection where it started
+        assert app._signals_selection == ("port", "a"), app._signals_selection
         # back to the tree pane: the centre follows the tree selection again
         # (the cursor still sits on the result leaf selected above)
         await pilot.press("1")
@@ -1159,15 +1457,15 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         await pilot.press("escape")
         assert not app._trace_open
 
-        # the I/O pane's marker is the selection for d/L, as it is for enter:
-        # the tree cursor stays on another net while the trace starts on the
-        # port the marker names
+        # the Signals pane's selection is the target for d/L, as it is for
+        # enter: the tree cursor stays on another net while the trace starts
+        # on the port the Signals selection names
         await pilot.press("3")
         app._select_path("top", "o")
-        app.port_index = [p.name for p in app.pane_ports].index("hi")
+        app._signals_selection = ("port", "hi")
         await pilot.press("d")
         assert _trace_path(app) == [("top", "hi")], \
-            f"d on the I/O marker: {_trace_path(app)}"
+            f"d on the Signals marker: {_trace_path(app)}"
         await pilot.press("escape")
         assert not app._trace_open
 
@@ -1246,9 +1544,9 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         app._select_path("top.u_core.u_sram")
         sram = app._find_scope_node("top.u_core.u_sram")
         assert app._node_kind(sram) == "blackbox", app._node_kind(sram)
-        ports_text = str(ports.content)
-        assert "BLACK BOX" in ports_text, f"no black box marker: {ports_text!r}"
-        assert "rdata" in ports_text, "black box ports missing"
+        signals_text = str(signals.content)
+        assert "BLACK BOX" in signals_text, f"no black box marker: {signals_text!r}"
+        assert "rdata" in signals_text, "black box ports missing"
         assert status_path(app) == "top.u_core.u_sram", f"black box status: {status_path(app)!r}"
         # a scalar port carries no range; out lines up with in
         select_leaf(app, "top.u_core.u_sram", "port", "we")
@@ -1275,16 +1573,16 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         # X toggles a user cut on core (opaque and back)
         app._select_path("top.u_core")
         assert status_path(app) == "top.u_core", f"status: {status_path(app)!r}"
-        # I/O pane shows the slang overlay — resolved value,
+        # Signals pane shows the slang overlay - resolved value,
         # declared default, override marker and the source-faithful type
-        ports_text = str(ports.content)
-        assert "W = 32'd32" in ports_text, f"params missing: {ports_text!r}"
-        assert "[default 8]" in ports_text, f"default missing: {ports_text!r}"
-        assert "✎" in ports_text, f"override marker missing: {ports_text!r}"
-        assert "logic [31:0]" in ports_text, f"port type missing: {ports_text!r}"
+        signals_text = str(signals.content)
+        assert "W = 32'd32" in signals_text, f"params missing: {signals_text!r}"
+        assert "[default 8]" in signals_text, f"default missing: {signals_text!r}"
+        assert "✎" in signals_text, f"override marker missing: {signals_text!r}"
+        assert "logic [31:0]" in signals_text, f"port type missing: {signals_text!r}"
         await pilot.press("X")
         assert "top.u_core" in app._user_cut, "X should cut core"
-        assert "USER CUT" in str(ports.content), "cut marker missing"
+        assert "USER CUT" in str(signals.content), "cut marker missing"
         assert app._node_kind(app._current_node) == "blackbox", "cut takes the warning kind"
         await pilot.press("X")
         assert "top.u_core" not in app._user_cut, "X should un-cut core"
@@ -1450,7 +1748,7 @@ async def drive_real(root: Path, manifest_path: Path) -> None:
         await pilot.press("ctrl+enter")  # first row is the module
         assert app._search is None
         assert status_path(app) == "top.u_core.u_sram", status_path(app)
-        assert "BLACK BOX" in str(ports.content), "black box marker after jump"
+        assert "BLACK BOX" in str(signals.content), "black box marker after jump"
 
         out = Path(__file__).resolve().parent / "out"
         out.mkdir(exist_ok=True)
@@ -1684,9 +1982,11 @@ async def main(argv: list[str] | None = None) -> None:
     root = Path.cwd()
     if args.manifest is not None:
         await drive_real(root, args.manifest)
+        await drive_signals_real(root, args.manifest)
         await drive_generate(root)
     else:
         await drive_fixture()
+        await drive_signals_fixture()
         await drive_unreadable_src()
         await drive_search_window()
         await drive_config()

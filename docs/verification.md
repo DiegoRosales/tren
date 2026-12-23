@@ -189,7 +189,8 @@ fixture (no tools) and real-IR mode. Two flavours:
   the highlighted cell/pin line, the split geometry (source over the row
   tree), `L` mirroring the trace onto loads, `escape` restoring the single
   pane, the outward edge of a port, black-box stops, `X` cuts, yank format
-  rendering + OSC payload, editor target. The same run then drives
+  rendering + OSC payload, editor target, and the Signals pane with sections,
+  scrolling, signal focus, trace, and yank. The same run then drives
   `tests/rtl/generate.sv`: the visible generate-if/case/nested tree rows,
   absent inactive/zero-width rows, and the source focus of each block and of
   a leaf under it. It also drives the chained `docs/examples/generate` design:

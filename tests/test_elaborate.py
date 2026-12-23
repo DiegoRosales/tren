@@ -1263,7 +1263,15 @@ class DemoAcceptanceTests(unittest.TestCase):
         by_name = {p.name: p for p in core.params}
         self.assertEqual(by_name["W"].value, "32'd32")
         self.assertEqual(by_name["W"].kind, "parameter")
+        self.assertEqual(by_name["W"].type, "int")
+        self.assertEqual(
+            parse_src(by_name["W"].src), ("tests/rtl/demo.sv", 45, 45)
+        )
         self.assertEqual(by_name["OP"].kind, "localparam")
+        self.assertEqual(by_name["OP"].type, "logic [3:0]")
+        self.assertEqual(
+            parse_src(by_name["OP"].src), ("tests/rtl/demo.sv", 51, 51)
+        )
 
         # declared defaults + override at full fidelity
         self.assertEqual(by_name["W"].default, "8")
@@ -1409,7 +1417,7 @@ class DemoAcceptanceTests(unittest.TestCase):
     def test_overlay_survives_the_cache(self) -> None:
         """The overlay is only delivered if it survives
         a cache hit. It did not - blobs written before `Port.type` existed kept
-        hitting, so the I/O pane showed no types on any warm cache."""
+        hitting, so the Signals pane showed no types on any warm cache."""
         with tempfile.TemporaryDirectory(prefix="tren-elab-overlay-") as td:
             cache = IrCache(Path(td) / "cache", root=REPO)
             elaborate(self.manifest, REPO, cache=cache)

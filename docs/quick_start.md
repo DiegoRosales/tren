@@ -1,7 +1,7 @@
 # Quick start
 
 TREN opens a design as three panes: the scope tree, the focused RTL source,
-and the module I/O. This page opens the small designs under `docs/examples/`.
+and the Signals pane. This page opens the small designs under `docs/examples/`.
 Run every command from the repository root.
 
 ## Requirements
@@ -115,7 +115,7 @@ The screen has three panes. The active pane is darker than the other two.
 | `j` `k` | move down/up in the active pane |
 | `l` `h` | expand/collapse the highlighted scope |
 | `enter` | show the highlighted module in the source pane |
-| `1` `2` `3` | select the tree, source, or I/O pane |
+| `1` `2` `3` | select the tree, source, or Signals pane |
 | `z` | zoom the active pane, or restore the three panes |
 | `q` | quit |
 

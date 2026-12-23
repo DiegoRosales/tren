@@ -1,5 +1,5 @@
 {
-  "_comment": "Fake design tree in TREN-IR shape for the TUI framework tests. Mirrors tests/rtl/demo.sv. Each scope now also carries an `rtl` snippet (the instantiation of this module as written in its parent — the 'source focus' of the center pane) and `rtl_focus` ([start,end], 1-based lines within rtl) that the UI must highlight. `ports` feed the right-hand I/O column.",
+  "_comment": "Fake design tree in TREN-IR shape for the TUI framework tests. Mirrors tests/rtl/demo.sv. Each scope now also carries an `rtl` snippet (the instantiation of this module as written in its parent - the 'source focus' of the center pane) and `rtl_focus` ([start,end], 1-based lines within rtl) that the UI must highlight. `ports` feed the right-hand Signals pane.",
   "scopes": {
     "top": {
       "blackbox": false,
@@ -33,8 +33,8 @@
     "core": {
       "blackbox": false,
       "params": [
-        { "name": "W",  "value": "32'd32", "default": "8",   "kind": "parameter" },
-        { "name": "OP", "value": "3",      "default": "-",   "kind": "localparam" }
+        { "name": "W",  "value": "32'd32", "default": "8",   "kind": "parameter", "type": "int", "src": "tests/rtl/demo.sv:45" },
+        { "name": "OP", "value": "3",      "default": "-",   "kind": "localparam", "type": "logic [3:0]", "src": "tests/rtl/demo.sv:51" }
       ],
       "ports": [
         { "name": "a",         "dir": "in",  "width": 32, "type": "logic [31:0]", "bound_to": "o[31:0]" },
@@ -63,7 +63,7 @@
     },
     "alu": {
       "blackbox": false,
-      "params": [ { "name": "W", "value": "32'd32", "default": "8", "kind": "parameter" } ],
+      "params": [ { "name": "W", "value": "32'd32", "default": "8", "kind": "parameter", "type": "int", "src": "tests/rtl/demo.sv:21" } ],
       "ports": [
         { "name": "a", "dir": "in",  "width": 32, "type": "logic [31:0]" },
         { "name": "b", "dir": "in",  "width": 32, "type": "logic [31:0]" },

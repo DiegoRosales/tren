@@ -175,7 +175,7 @@ tren open docs/examples/parameter/param_top.sv --top param_top
 tren open docs/examples/parameter/param_top.sv --top param_top -G WIDTH=16
 ```
 
-The I/O pane shows an 8-bit port by default and a 16-bit port with the
+The Signals pane shows an 8-bit port by default and a 16-bit port with the
 override. Repeat `-G` for more parameters. A value must be one token. A
 repeated name warns; the last value wins.
 

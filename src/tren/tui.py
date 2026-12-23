@@ -8,7 +8,7 @@ Center:  source of the module you're sitting on — the *actual RTL file*
          focused range highlighted. Semantics: the module's *instantiation
          in its parent* (its src), else the module declaration; falls back
          to the inline rtl snippet when no file src exists (fixture).
-Right:   the module's I/O (ports)
+Right:   Signals pane (parameters, ports, signals)
 
 Auto-follow: on scope change the focus band is kept in view
 (src_offset = focus_start - rows/2, clamped). `e` opens the editor (stub)
@@ -16,7 +16,7 @@ at the selection's declaration line, `E` at the module definition.
 
 Keys: j/k move, pgup/pgdn page a screenful in the active pane,
 l expand, h collapse, enter shows the selection in the centre (the module,
-or the I/O pane's selected port declaration), ctrl+u jumps up a
+or the Signals pane's selected row declaration), ctrl+u jumps up a
 level, 1/2/3 pane select, z zoom the active pane, n toggle the source
 line numbers, y yank,
 / global search (modules, instances, ports, nets, files; enter
@@ -46,7 +46,7 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -100,6 +100,7 @@ from .ir import (
     CellPin,
     Design,
     Net,
+    Param,
     Port,
     Scope,
     design_from_fixture,
@@ -465,8 +466,201 @@ class SourcePane(Static):
             app._render_panes()
 
 
+# Signals pane row model. Sections are ordered and fixed; a later ticket adds
+# the Always blocks section without changing the row shape.
+SECTION_PARAMETERS = "parameters"
+SECTION_LOCAL_PARAMETERS = "local_parameters"
+SECTION_PORTS = "ports"
+SECTION_SIGNALS = "signals"
+SIGNALS_SECTIONS = (
+    (SECTION_PARAMETERS, "Parameters"),
+    (SECTION_LOCAL_PARAMETERS, "Local Parameters"),
+    (SECTION_PORTS, "Ports"),
+    (SECTION_SIGNALS, "Signals"),
+)
+SIGNAL_WIRE_COLOR = "#e0b060"
+SIGNAL_REG_COLOR = "#c792ea"
+SelectionKey = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class SignalsRow:
+    """One visible row of the Signals pane."""
+
+    section: str
+    kind: str  # header | parameter | port | signal | empty
+    key: SelectionKey | None
+    title: str = ""
+    count: int = 0
+    param: Param | None = None
+    port: Port | None = None
+    net: Net | None = None
+
+
+def signal_nets(scope: Scope | None) -> tuple[Net, ...]:
+    """Internal nets of a scope: Scope.nets without the port nets."""
+    if scope is None:
+        return ()
+    port_names = {port.name for port in scope.ports}
+    return tuple(net for net in scope.nets if net.name not in port_names)
+
+
+def signal_type_color(net: Net, default: str = "#a6c9ff") -> str:
+    """Colour a signal by its declared type: wire, reg, or the default."""
+    token = (net.type or "").split(None, 1)
+    keyword = token[0] if token else ""
+    if keyword == "wire":
+        return SIGNAL_WIRE_COLOR
+    if keyword == "reg":
+        return SIGNAL_REG_COLOR
+    return default
+
+
+def port_type_name(type_text: str | None) -> str | None:
+    """Port type without its packed range: 'logic [31:0]' -> 'logic'."""
+    if not type_text:
+        return None
+    base = type_text.split("[", 1)[0].strip()
+    return base or None
+
+
+def signals_port_head(port: Port) -> str:
+    """Port line head: '<direction> <range> <name>'."""
+    direction = port.direction or "unknown"
+    rng = _bit_range(port.width, port.range)
+    return (
+        f"{direction} {rng} {port.name}"
+        if rng
+        else f"{direction} {port.name}"
+    )
+
+
+def signals_port_label(port: Port) -> str:
+    """Port line: '<direction> <range> <name> (<type>)'."""
+    head = signals_port_head(port)
+    type_name = port_type_name(port.type)
+    return f"{head} ({type_name})" if type_name else head
+
+
+def build_signals_rows(
+    scope: Scope | None, collapsed: set[str] | frozenset[str]
+) -> list[SignalsRow]:
+    """Visible rows of the Signals pane for one scope and collapse state."""
+    all_params = scope.params if scope is not None else ()
+    params = tuple(p for p in all_params if p.kind != "localparam")
+    localparams = tuple(p for p in all_params if p.kind == "localparam")
+    ports = scope.ports if scope is not None else ()
+    nets = signal_nets(scope)
+    children = {
+        SECTION_PARAMETERS: [
+            SignalsRow(
+                section=SECTION_PARAMETERS,
+                kind="parameter",
+                key=("parameter", param.name),
+                param=param,
+            )
+            for param in params
+        ],
+        SECTION_LOCAL_PARAMETERS: [
+            SignalsRow(
+                section=SECTION_LOCAL_PARAMETERS,
+                kind="parameter",
+                key=("localparam", param.name),
+                param=param,
+            )
+            for param in localparams
+        ],
+        SECTION_PORTS: [
+            SignalsRow(
+                section=SECTION_PORTS,
+                kind="port",
+                key=("port", port.name),
+                port=port,
+            )
+            for port in ports
+        ],
+        SECTION_SIGNALS: [
+            SignalsRow(
+                section=SECTION_SIGNALS,
+                kind="signal",
+                key=("net", net.name),
+                net=net,
+            )
+            for net in nets
+        ],
+    }
+    counts = {
+        SECTION_PARAMETERS: len(params),
+        SECTION_LOCAL_PARAMETERS: len(localparams),
+        SECTION_PORTS: len(ports),
+        SECTION_SIGNALS: len(nets),
+    }
+    rows: list[SignalsRow] = []
+    for section, title in SIGNALS_SECTIONS:
+        rows.append(
+            SignalsRow(
+                section=section,
+                kind="header",
+                key=("header", section),
+                title=title,
+                count=counts[section],
+            )
+        )
+        if section in collapsed:
+            continue
+        if children[section]:
+            rows.extend(children[section])
+        else:
+            rows.append(
+                SignalsRow(section=section, kind="empty", key=None)
+            )
+    return rows
+
+
+def signals_section_of_key(key: SelectionKey | None) -> str:
+    """Section a selection key belongs to."""
+    if key is None:
+        return SECTION_PARAMETERS
+    kind, value = key
+    if kind == "localparam":
+        return SECTION_LOCAL_PARAMETERS
+    if kind == "port":
+        return SECTION_PORTS
+    if kind == "net":
+        return SECTION_SIGNALS
+    if kind == "header":
+        return value
+    return SECTION_PARAMETERS
+
+
+def default_signals_selection(
+    scope: Scope | None, collapsed: set[str] | frozenset[str]
+) -> SelectionKey:
+    """Initial Signals selection: first port, then signal, then header."""
+    ports = scope.ports if scope is not None else ()
+    nets = signal_nets(scope)
+    if ports:
+        if SECTION_PORTS in collapsed:
+            return ("header", SECTION_PORTS)
+        return ("port", ports[0].name)
+    if nets:
+        if SECTION_SIGNALS in collapsed:
+            return ("header", SECTION_SIGNALS)
+        return ("net", nets[0].name)
+    return ("header", SECTION_PARAMETERS)
+
+
 class PortsPane(Static):
-    """Right: I/O list of the current module."""
+    """Right: the Signals pane (parameters, ports, signals).
+
+    A Static that renders only rows in the scroll window; it re-renders on a
+    size change so the window fits the pane height.
+    """
+
+    def on_resize(self) -> None:
+        app = self.app
+        if isinstance(app, TrenApp):
+            app._render_panes()
 
 
 class TracePane(Static):
@@ -1388,7 +1582,7 @@ class TrenApp(App[None]):
     BINDINGS = [
         Binding("1", "select_pane_tree", "tree", priority=True),
         Binding("2", "select_pane_source", "source", priority=True),
-        Binding("3", "select_pane_ports", "ports", priority=True),
+        Binding("3", "select_pane_ports", "signals", priority=True),
         Binding("z", "toggle_zoom", "zoom", priority=True),
         # line numbers: NOT priority. The finder's Input owns every printable
         # key while it is open, and the committed finder binds n for its next
@@ -1501,7 +1695,10 @@ class TrenApp(App[None]):
         self._close_trace(render=False)
         self._render_target = None
         self._focus = None
-        self.port_index = 0
+        self._signals_rows: list[SignalsRow] = []
+        self._signals_selection: SelectionKey | None = None
+        self._signals_scope: tuple[str, int] | None = None
+        self._signals_scroll = 0
         self._build_tree()
         restored = selected is not None and self._select_path(selected)
         if not restored:
@@ -1558,7 +1755,7 @@ class TrenApp(App[None]):
         self.yank_format: PathFormat = BY_NAME[settings.yank_format]
         self.clipboard_provider = resolve_provider(settings.yank_provider)
         self._yank_flash = False
-        self._yank_flash_key: tuple[str, int, int | None] | None = None
+        self._yank_flash_key: tuple | None = None
         self._yank_timer = None
         self.osc_events: list[str] = []
         self.active = "tree"  # which pane j/k/l/h/y act on: tree | source | ports
@@ -1570,8 +1767,12 @@ class TrenApp(App[None]):
         self.src_offset = 0
         self._source_rows = 30  # last known source-pane height (see _follow)
         self._trace_pane_rows = 12  # last known trace-pane height (see _trace_view_rows)
-        self.port_index = 0
-        self.pane_ports: list[Port] = []
+        self._signals_pane_rows = 24  # last known Signals pane height
+        self._signals_rows: list[SignalsRow] = []
+        self._signals_selection: SelectionKey | None = None
+        self._signals_scope: tuple[str, int] | None = None
+        self._signals_scroll = 0
+        self._signals_collapsed: set[str] = set()
         self._scopes = {s.name: s for s in design.scopes}
         self._focus: tuple[str, int, int] | None = None
         # (focus, scope name) the source pane is currently scrolled for
@@ -1937,7 +2138,7 @@ class TrenApp(App[None]):
         self._status_widget = self.query_one("#status")
         self._status_widget.styles.height = 1
         self._status_widget.styles.background = STATUS_BG
-        # three columns: tree / centre / ports; panes fill the viewport so
+        # three columns: tree / centre / signals; panes fill the viewport so
         # size.height is stable (not content-driven) for auto-follow
         for _, widget in self._panes():
             widget.styles.height = "1fr"
@@ -2189,7 +2390,7 @@ class TrenApp(App[None]):
 
         An instance row belongs to the scope that contains it. Do not resolve
         it through `_scope_data`, which answers with the module's own scope
-        for the ports pane (the fixture shape).
+        for the Signals pane (the fixture shape).
         """
         node = self._current_node
         while node is not None and node.data is not None:
@@ -2249,34 +2450,53 @@ class TrenApp(App[None]):
             node = node.parent
         return None
 
-    def _io_selection_port(self) -> Port | None:
-        """The I/O pane's marked port, while that pane owns the selection.
+    def _signals_row(self, key: SelectionKey | None = None) -> SignalsRow | None:
+        """Visible Signals row for a key, defaulting to the current selection."""
+        if key is None:
+            key = self._signals_selection
+        for row in self._signals_rows:
+            if row.key == key:
+                return row
+        return None
 
-        The marker is the selection for `enter`, `e` and `d`/`L` only while
-        the I/O pane is active. A hidden marker (no ports, an out-of-range
-        index), an open trace split and the search modal all give the
-        selection back to the tree.
+    def _signals_active_row(self) -> SignalsRow | None:
+        """The selected Signals row while that pane owns the selection.
+
+        An open trace split and the search modal give the selection back to
+        the tree.
         """
         if (
             self.active != "ports"
             or self._trace_open
             or self._search is not None
-            or not self.pane_ports
-            or not (0 <= self.port_index < len(self.pane_ports))
         ):
             return None
-        return self.pane_ports[self.port_index]
+        return self._signals_row()
+
+    def _signals_row_focus(
+        self, row: SignalsRow | None
+    ) -> tuple[str, int, int] | None:
+        """Declaration focus of a port, signal or parameter row."""
+        if row is None:
+            return None
+        if row.kind == "port" and row.port is not None:
+            return _src_focus(row.port.src)
+        if row.kind == "signal" and row.net is not None:
+            return _src_focus(row.net.src)
+        if row.kind == "parameter" and row.param is not None:
+            return _src_focus(row.param.src)
+        return None
 
     def _effective_focus(self) -> tuple[str, int, int] | None:
         """Source focus of the *effective* selection.
 
-        With the I/O pane active the selection is the port its marker sits
-        on, so the focus is that port's declaration - the same rule a port
-        leaf in the tree follows. A port the backends gave
-        no src, an out-of-range index and every other pane fall back to the
-        tree selection's focus. While the search finder (a modal screen)
-        owns the screen the tree selection stays the truth: the search
-        moves the tree rows and the centre pane must follow them,
+        With the Signals pane active the selection is its selected row. A
+        port, signal or parameter row focuses its declaration, the same
+        rule a tree leaf follows. A src-less row, a header and every other
+        pane fall back to the tree selection's focus; item actions guard
+        the Signals rows that can act. While the search finder
+        (a modal screen) owns the screen the tree selection stays the truth:
+        the search moves the tree rows and the centre pane must follow them,
         whatever pane was active when it opened. While the trace pane holds
         the cursor, the highlighted line owns the focus: a cell row shows
         the statement it implements and a pin line shows the net it names.
@@ -2289,9 +2509,9 @@ class TrenApp(App[None]):
             traced = self._trace_focus()
             if traced is not None:
                 return traced
-        port = self._io_selection_port()
-        if port is not None:
-            declared = _src_focus(port.src)
+        row = self._signals_active_row()
+        if row is not None and row.kind in ("port", "signal", "parameter"):
+            declared = self._signals_row_focus(row)
             if declared is not None:
                 return declared
         return self._focus_for(self._current_node)
@@ -2476,7 +2696,7 @@ class TrenApp(App[None]):
         return trace
 
     def _port_color(self, direction: str) -> str:
-        """I/O pane colour of a port, matching its hierarchy row.
+        """Signals pane colour of a port, matching its hierarchy row.
 
         A disabled or unset hierarchy palette keeps the pane's own colours;
         an explicit ``none`` for ports leaves both panes uncoloured.
@@ -2487,8 +2707,127 @@ class TrenApp(App[None]):
         }.get(direction, "#a6c9ff")
         return self._row_colors.get(port_kind(direction), fallback)
 
+    def _render_signals_pane(self, scope: Scope | None) -> None:
+        """Build and paint the Signals pane, keeping the selected row visible."""
+        scope_key = (scope.name, id(scope)) if scope is not None else None
+        if scope_key != self._signals_scope:
+            self._signals_scope = scope_key
+            self._signals_selection = default_signals_selection(
+                scope, self._signals_collapsed
+            )
+            self._signals_scroll = 0
+        rows = build_signals_rows(scope, self._signals_collapsed)
+        selectable = [row.key for row in rows if row.key is not None]
+        if self._signals_selection not in selectable:
+            section = signals_section_of_key(self._signals_selection)
+            header = ("header", section)
+            if header in selectable:
+                self._signals_selection = header
+            else:
+                self._signals_selection = default_signals_selection(
+                    scope, self._signals_collapsed
+                )
+                if self._signals_selection not in selectable:
+                    self._signals_selection = (
+                        selectable[0] if selectable else None
+                    )
+        self._signals_rows = rows
+        provenance: list[tuple[str, str]] = []
+        if scope is not None:
+            if scope.blackbox:
+                provenance.append(("▊ BLACK BOX", "bold yellow"))
+            if scope.name in self._user_cut:
+                provenance.append(("✂ USER CUT", "bold red"))
+        height = self._ports_widget.size.height
+        if height:
+            self._signals_pane_rows = height
+        view = max(1, self._signals_pane_rows - len(provenance))
+        selected_index = next(
+            (
+                index
+                for index, row in enumerate(rows)
+                if row.key is not None and row.key == self._signals_selection
+            ),
+            0,
+        )
+        max_scroll = max(0, len(rows) - view)
+        self._signals_scroll = max(0, min(self._signals_scroll, max_scroll))
+        if selected_index < self._signals_scroll:
+            self._signals_scroll = selected_index
+        elif selected_index >= self._signals_scroll + view:
+            self._signals_scroll = selected_index - view + 1
+        self._signals_scroll = max(0, min(self._signals_scroll, max_scroll))
+        lo = self._signals_scroll
+        hi = min(len(rows), lo + view)
+        out = RichText()
+        for text, style in provenance:
+            out.append(text + "\n", style=style)
+        for row in rows[lo:hi]:
+            selected = (
+                row.key is not None and row.key == self._signals_selection
+            )
+            if row.kind == "header":
+                sel = "▸ " if selected else "  "
+                branch = (
+                    "+ " if row.section in self._signals_collapsed else "- "
+                )
+                style = "bold #ffffff" if selected else "bold #c9c9c9"
+                out.append(
+                    f"{sel}{branch}{row.title} ({row.count})\n", style=style
+                )
+            elif row.kind == "empty":
+                out.append("    (none)\n", style="dim italic")
+            elif row.kind == "parameter":
+                param = row.param
+                if param is None:
+                    continue
+                over = param.overridden
+                sel = "▸ " if selected else "  "
+                marker = "✎" if over else "·"
+                base = "#ffa62b" if over else "#a6c9ff"
+                style = f"bold {base}" if selected else base
+                type_text = (
+                    f" ({param.type})" if param.type else ""
+                )
+                out.append(
+                    f"{sel}{marker} {param.name} = {param.value}{type_text}",
+                    style=style,
+                )
+                if param.default is not None:
+                    out.append(
+                        f"  [default {param.default}]", style="dim white"
+                    )
+                out.append("\n", style="")
+            elif row.kind == "port":
+                port = row.port
+                if port is None:
+                    continue
+                direction = port.direction or "unknown"
+                base = self._port_color(direction)
+                sel = "▸ " if selected else "  "
+                color = f"bold {base}" if selected else base
+                out.append(f"{sel}{signals_port_head(port)}", style=color)
+                type_name = port_type_name(port.type)
+                if type_name:
+                    italic = f"bold italic {base}" if selected else f"italic {base}"
+                    out.append(f" ({type_name})", style=italic)
+                out.append("\n", style="")
+            elif row.kind == "signal":
+                net = row.net
+                if net is None:
+                    continue
+                sel = "▸ " if selected else "  "
+                default = self._row_colors.get("net") or "#a6c9ff"
+                base = signal_type_color(net, default)
+                style = f"bold {base}" if selected else base
+                out.append(f"{sel}{net_leaf_label(net)}\n", style=style)
+        self._ports_widget.update(out, layout=False)
+
     def _render_panes(self) -> None:
         scope = self._scope_data(self._current_node)
+        # Render the Signals pane first: on a scope change it rebuilds the row
+        # model and resets the selection, which _effective_focus reads.
+        self._render_signals_pane(scope)
         focus = self._effective_focus()
         # the trace line's own scope backs the fallback render, so a cell
         # from a child scope shows that scope's inline RTL when its file is
@@ -2508,8 +2847,9 @@ class TrenApp(App[None]):
         # src-less scopes and used to carry the previous scope's scroll offset
         # into an unrelated snippet. Within one target (j in the source pane)
         # nothing is reset. The focus is the effective selection's:
-        # the I/O pane's selected port while that pane is active, so moving
-        # its marker re-centres the declaration like a tree leaf does.
+        # the Signals pane's selected port or signal while that pane is
+        # active, so moving its marker re-centres the declaration like a
+        # tree leaf does.
         target = (focus, source_scope.name if source_scope is not None else None)
         if target != self._render_target:
             self._render_target = target
@@ -2533,35 +2873,6 @@ class TrenApp(App[None]):
             height = self._trace_widget.size.height
             if height:
                 self._trace_pane_rows = height
-        # right: I/O list with selection
-        ports = RichText()
-        self.pane_ports = list(scope.ports) if scope is not None else []
-        if scope is not None:
-            # params first: resolved value, declared default, override mark
-            for p in scope.params:
-                over = p.overridden
-                ports.append(f"  {'✎' if over else '·'} {p.name} = {p.value}",
-                             style=("bold #ffa62b" if over else "#a6c9ff"))
-                if p.default is not None:
-                    ports.append(f"  [default {p.default}]", style="dim white")
-                ports.append("\n", style="")
-            for n, p in enumerate(self.pane_ports):
-                direction = p.direction
-                base = self._port_color(direction)
-                sel = "▸ " if n == self.port_index else "  "
-                color = f"bold {base}" if n == self.port_index else base
-                ports.append(f"{sel}{p.name}", style=color)
-                type_str = f"  {p.type}" if p.type else ""
-                ports.append(f"{type_str}  {direction}[{p.width}]\n", style="dim white")
-        # black-box / user-cut provenance header on the I/O pane
-        if scope is not None:
-            header = RichText()
-            if scope.blackbox:
-                header.append("▊ BLACK BOX\n", style="bold yellow")
-            if scope.name in self._user_cut:
-                header.append("✂ USER CUT\n", style="bold red")
-            ports = header + ports
-        self._ports_widget.update(ports, layout=False)
         self._clear_yank_on_move()
         self._refresh_status()
         self._render_pane_cue()
@@ -2620,15 +2931,27 @@ class TrenApp(App[None]):
     def _selection_net(self) -> tuple[str, str] | None:
         """(scope_path, net_name) of the effective selection, else None.
 
-        The I/O pane's marker is the selection while that pane is active,
-        as it is for the source focus. Everywhere else the tree row names
-        the net; a port row carries the net the netlist lists for it, so
-        tracing a port works like tracing the net it names.
+        The Signals pane's selected row is the selection while that pane is
+        active, as it is for the source focus. A port row carries the net
+        the netlist lists for it, so tracing a port works like tracing the
+        net it names. A header or parameter row is non-traceable and does
+        not fall back to the tree net. Everywhere else the tree row names
+        the net.
         """
         scope = self._scope_data(self._current_node)
-        port = self._io_selection_port()
-        if port is not None and scope is not None:
-            return scope.name, port.name
+        if (
+            self.active == "ports"
+            and not self._trace_open
+            and self._search is None
+            and scope is not None
+        ):
+            row = self._signals_active_row()
+            if row is not None:
+                if row.kind == "port" and row.port is not None:
+                    return scope.name, row.port.name
+                if row.kind == "signal" and row.net is not None:
+                    return scope.name, row.net.name
+                return None
         node = self._current_node
         while node is not None and node.data is not None:
             net = node.data.get("net")
@@ -4849,11 +5172,48 @@ class TrenApp(App[None]):
                 return
         await super().on_event(event)
 
+    def _signals_keys(self) -> list[SelectionKey]:
+        """Selectable keys of the current Signals rows."""
+        return [
+            row.key for row in self._signals_rows if row.key is not None
+        ]
+
+    def _signals_index(self, keys: list[SelectionKey]) -> int:
+        """Index of the current Signals selection in a non-empty key list."""
+        if self._signals_selection in keys:
+            return keys.index(self._signals_selection)
+        self._signals_selection = keys[0]
+        return 0
+
+    def _signals_move(self, delta: int) -> None:
+        """Move the Signals selection by delta rows, wrapping at the ends."""
+        keys = self._signals_keys()
+        if keys:
+            index = self._signals_index(keys)
+            self._signals_selection = keys[(index + delta) % len(keys)]
+        self._render_panes()
+
+    def _signals_page_move(self, delta: int) -> None:
+        """Move the Signals selection by a page, clamping at the ends."""
+        keys = self._signals_keys()
+        if keys:
+            index = self._signals_index(keys)
+            index = max(0, min(len(keys) - 1, index + delta))
+            self._signals_selection = keys[index]
+        self._render_panes()
+
+    def _signals_toggle(self, section: str) -> None:
+        """Toggle one Signals section, keeping the selection visible."""
+        if section in self._signals_collapsed:
+            self._signals_collapsed.discard(section)
+        else:
+            self._signals_collapsed.add(section)
+            self._signals_selection = ("header", section)
+        self._render_panes()
+
     def action_next_item(self) -> None:
         if self.active == "ports":
-            if self.pane_ports:
-                self.port_index = (self.port_index + 1) % len(self.pane_ports)
-            self._render_panes()
+            self._signals_move(1)
         elif self.active == "source":
             if self._trace_open:
                 self._trace_move(1)
@@ -4865,9 +5225,7 @@ class TrenApp(App[None]):
 
     def action_prev_item(self) -> None:
         if self.active == "ports":
-            if self.pane_ports:
-                self.port_index = (self.port_index - 1) % len(self.pane_ports)
-            self._render_panes()
+            self._signals_move(-1)
         elif self.active == "source":
             if self._trace_open:
                 self._trace_move(-1)
@@ -4887,7 +5245,7 @@ class TrenApp(App[None]):
         if self.active == "tree":
             height = self._tree_widget.size.height
         elif self.active == "ports":
-            height = self._ports_widget.size.height
+            height = self._ports_widget.size.height or self._signals_pane_rows
         else:
             height = self._source_widget.size.height or self._source_rows
         return max(1, height - 1)
@@ -4909,14 +5267,11 @@ class TrenApp(App[None]):
 
         In the tree the cursor jumps `_page_rows` visible nodes and clamps at
         the last one; in source the view scrolls by the pane height and
-        clamps at the bottom of the file; in I/O the port marker moves by the
-        same amount and wraps, as j/k do.
+        clamps at the bottom of the file; in Signals the selection moves a
+        page and clamps at the last row.
         """
         if self.active == "ports":
-            if self.pane_ports:
-                rows = self._page_rows()
-                self.port_index = (self.port_index + rows) % len(self.pane_ports)
-            self._render_panes()
+            self._signals_page_move(self._page_rows())
         elif self.active == "source":
             if self._trace_open:
                 self._trace_move(self._trace_view_rows())
@@ -4933,10 +5288,7 @@ class TrenApp(App[None]):
     def action_prev_page(self) -> None:
         """pageup: a screenful back of the active pane, editor-style (283)."""
         if self.active == "ports":
-            if self.pane_ports:
-                rows = self._page_rows()
-                self.port_index = (self.port_index - rows) % len(self.pane_ports)
-            self._render_panes()
+            self._signals_page_move(-self._page_rows())
         elif self.active == "source":
             if self._trace_open:
                 self._trace_move(-self._trace_view_rows())
@@ -4947,13 +5299,20 @@ class TrenApp(App[None]):
             self._select(max(0, getattr(self, "_index", 1) - self._page_rows()))
 
     def action_expand(self) -> None:
-        """l: expand the highlighted scope (reveal its children).
+        """l: expand the highlighted scope or Signals section header.
 
-        While the trace split is open, l/right crosses the highlighted
-        boundary instead (the split owns the nav keys, as the modal did).
+        On the Signals pane, l/right expands a collapsed section header and
+        does nothing on a row inside an expanded section. While the trace
+        split is open, l/right crosses the highlighted boundary instead.
         """
         if self._trace_open and self.active == "source":
             self._trace_enter()
+            return
+        if self.active == "ports":
+            row = self._signals_active_row()
+            if row is not None and row.kind == "header":
+                if row.section in self._signals_collapsed:
+                    self._signals_toggle(row.section)
             return
         node = getattr(self, "_current_node", None)
         if node is None:
@@ -4964,14 +5323,20 @@ class TrenApp(App[None]):
         self._render_panes()
 
     def action_collapse(self) -> None:
-        """h: collapse the highlighted scope (hide its children).
+        """h: collapse the highlighted scope or Signals section.
 
-        While the trace split is open, h/left pops the trace instead: the
-        split owns the nav keys, as the modal did. At the trace root this
+        On the Signals pane, h/left collapses the section that holds the
+        selected row and moves the selection to its header. While the trace
+        split is open, h/left pops the trace instead; at the trace root this
         closes the split.
         """
         if self._trace_open and self.active == "source":
             self._trace_back()
+            return
+        if self.active == "ports":
+            row = self._signals_active_row()
+            if row is not None and row.section not in self._signals_collapsed:
+                self._signals_toggle(row.section)
             return
         node = getattr(self, "_current_node", None)
         if node is None:
@@ -5022,12 +5387,21 @@ class TrenApp(App[None]):
     def action_focus_source(self) -> None:
         """enter: show the effective selection in the centre RTL pane, band
         centred with surrounding context - the tree's highlighted module, or
-        the I/O pane's selected port's declaration. While the trace split is
+        the Signals pane's selected port or signal declaration. On a Signals
+        section header enter toggles its collapse. While the trace split is
         open, enter crosses the highlighted boundary instead (the split owns
         the nav keys, as the modal did)."""
         if self._trace_open and self.active == "source":
             self._trace_enter()
             return
+        row = self._signals_active_row()
+        if row is not None:
+            if row.kind == "header":
+                self._signals_toggle(row.section)
+                return
+            if row.kind not in ("port", "signal"):
+                self.bell()
+                return
         focus = self._effective_focus()
         scope = self._scope_data(self._current_node)
         if focus is None and scope is None:
@@ -5091,10 +5465,11 @@ class TrenApp(App[None]):
             n = n.parent
         return suffix
 
-    def _selection_key(self) -> tuple[str, int, int | None]:
-        """Identity of the current yank target: pane, node, and port index."""
-        if self.active == "ports" and self.pane_ports:
-            return ("ports", id(self._current_node), self.port_index)
+    def _selection_key(self) -> tuple:
+        """Identity of the current yank target, keyed on pane and row."""
+        row = self._signals_active_row()
+        if row is not None:
+            return ("ports", self._signals_scope, row.key)
         return ("tree", id(self._current_node), None)
 
     def _clear_yank_on_move(self) -> None:
@@ -5213,13 +5588,38 @@ class TrenApp(App[None]):
             self._write_osc(payload)
 
     def action_yank(self) -> None:
-        """Yank the selection through the current format and provider."""
-        if self.active == "ports" and self.pane_ports:
-            port = self.pane_ports[self.port_index]
-            scope = self._scope_data(self._current_node)
-            chain = scope.name.split(".") if scope is not None else []
-            payload = render_format(self.yank_format, chain, port.name)
-        else:
+        """Yank the selection through the current format and provider.
+
+        On the Signals pane a port or signal row yanks its path; a header,
+        parameter or empty marker rings the bell and never falls back to the
+        tree selection.
+        """
+        payload: str | None = None
+        if (
+            self.active == "ports"
+            and not self._trace_open
+            and self._search is None
+        ):
+            row = self._signals_active_row()
+            if row is not None:
+                if row.kind in ("port", "signal"):
+                    scope = self._scope_data(self._current_node)
+                    chain = scope.name.split(".") if scope is not None else []
+                    name = (
+                        row.port.name
+                        if row.kind == "port" and row.port is not None
+                        else row.net.name
+                        if row.net is not None
+                        else None
+                    )
+                    if name is None:
+                        self.bell()
+                        return
+                    payload = render_format(self.yank_format, chain, name)
+                else:
+                    self.bell()
+                    return
+        if payload is None:
             chain, element = self._selection_parts()
             payload = render_format(self.yank_format, chain, element)
         try:
@@ -5292,9 +5692,14 @@ class TrenApp(App[None]):
         """e: open $EDITOR at the effective selection's own declaration - for
         a scope the *instantiation* in its parent (the line you'd edit to
         rewire the port map), for a port/net leaf its own declaration,
-        for the I/O pane's selected port its declaration. A top-level
-        module has no parent: both e and E land on its definition.
+        for the Signals pane's selected port or signal its declaration. A
+        header or parameter row rings the bell. A top-level module has no
+        parent: both e and E land on its definition.
         """
+        row = self._signals_active_row()
+        if row is not None and row.kind not in ("port", "signal"):
+            self.bell()
+            return
         self._open_editor(self._effective_focus())
 
     def action_open_module_definition(self) -> None:

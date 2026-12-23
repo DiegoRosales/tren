@@ -104,8 +104,8 @@ TOOLS: tuple[tuple[str, list[str], str, object], ...] = (
 # parsed for the constraint string; they are also the only two first-party
 # imports in the package.
 DECLARED_ROLES = {
-    "textual": "3-pane TUI: Tree, source/ports panes, Pilot tests (8.2 pinned)",
-    "rich": "rich.text.Text styling for the source and I/O panes",
+    "textual": "3-pane TUI: Tree, source/Signals panes, Pilot tests (8.2 pinned)",
+    "rich": "rich.text.Text styling for the source and Signals panes",
 }
 
 
