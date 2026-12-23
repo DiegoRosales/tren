@@ -1672,6 +1672,86 @@ endmodule
                 self.assertEqual(param.default, "4")
                 self.assertTrue(param.overridden)
 
+    def test_parameter_variants_keep_their_own_generated_netlist(self) -> None:
+        source = """
+module pipe #(parameter int STAGES = 2, parameter int W = 8)
+  (input logic clk, input logic [W-1:0] d, output logic [W-1:0] z);
+  logic [STAGES-1:0][W-1:0] stage;
+  always @(posedge clk) stage[STAGES-1] <= d;
+  generate
+    if (STAGES > 1) begin : g_all
+      for (genvar i = STAGES - 2; i >= 0; i = i - 1) begin : g_stage
+        always @(posedge clk) stage[i] <= stage[i+1];
+      end
+    end
+  endgenerate
+  assign z = stage[0];
+endmodule
+
+module gen_trace
+  (input logic clk, input logic [7:0] d,
+   output logic [7:0] z2, output logic [7:0] z2b, output logic [7:0] z4);
+  pipe #(.STAGES(2), .W(8)) u_pipe2(.clk(clk), .d(d), .z(z2));
+  pipe #(.STAGES(2), .W(8)) u_pipe2b(.clk(clk), .d(d), .z(z2b));
+  pipe #(.STAGES(4), .W(8)) u_pipe4(.clk(clk), .d(d), .z(z4));
+endmodule
+"""
+        for frontend in ("verilog", "slang"):
+            with self.subTest(frontend=frontend), tempfile.TemporaryDirectory(
+                prefix="tren-param-variant-"
+            ) as td:
+                root = Path(td)
+                (root / "gen_trace.sv").write_text(source)
+                design = elaborate(
+                    Manifest(
+                        name="gen_trace",
+                        sources=("gen_trace.sv",),
+                        top="gen_trace",
+                        frontend=frontend,
+                    ),
+                    root,
+                    cache=None,
+                )
+                small = design.scope("gen_trace.u_pipe2")
+                small_b = design.scope("gen_trace.u_pipe2b")
+                large = design.scope("gen_trace.u_pipe4")
+                assert (
+                    small is not None
+                    and small_b is not None
+                    and large is not None
+                )
+                self.assertEqual(small.module_key, small_b.module_key)
+                self.assertNotEqual(small.module_key, large.module_key)
+                self.assertEqual(
+                    {
+                        c.module_key
+                        for c in design.connectivity
+                        if c.scope == "pipe"
+                    },
+                    {small.module_key, large.module_key},
+                )
+                self.assertEqual(
+                    {n.name: n.width for n in small.nets}["stage"], 16
+                )
+                self.assertEqual(
+                    {n.name: n.width for n in large.nets}["stage"], 32
+                )
+                for scope, stages in ((small, 2), (large, 4)):
+                    conn = next(
+                        c
+                        for c in design.connectivity
+                        if c.module_key == scope.module_key and c.net == "stage"
+                    )
+                    drivers = {
+                        endpoint.cell
+                        for link in conn.bits
+                        for endpoint in link.drivers
+                    }
+                    self.assertEqual(len(drivers), stages)
+                    self.assertTrue(
+                        drivers <= {cell.name for cell in scope.cells}
+                    )
+
 
 @unittest.skipUnless(
     shutil.which("yosys") and shutil.which("slang-hier") and shutil.which("slang"),

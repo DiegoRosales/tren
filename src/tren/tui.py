@@ -3004,7 +3004,11 @@ class TrenApp(App[None]):
             node.rows = []
             return node.rows
         conn = next(
-            (c for c in self.design.connectivity if c.scope == scope.module and c.net == net_name),
+            (
+                c
+                for c in self.design.connectivity
+                if c.net == net_name and self._conn_matches(c, scope)
+            ),
             None,
         )
         cells = self._cells_of(scope)
@@ -3132,9 +3136,15 @@ class TrenApp(App[None]):
         node.rows = rows
         return rows
 
+    def _conn_matches(self, conn: NetConnectivity, scope: Scope) -> bool:
+        """True when a connectivity entry describes this scope's netlist."""
+        if scope.module_key:
+            return conn.module_key == scope.module_key
+        return conn.scope == scope.module
+
     def _cells_of(self, scope: Scope) -> dict[str, Cell]:
-        """Netlist cells of a scope by name (shared per module)."""
-        key = scope.module or scope.name
+        """Netlist cells of a scope by name (shared per module variant)."""
+        key = scope.module_key or scope.module or scope.name
         cells = self._cells_by_module.get(key)
         if cells is None:
             cells = {cell.name: cell for cell in scope.cells}
@@ -3236,7 +3246,7 @@ class TrenApp(App[None]):
         keeps the net positions and pin bits, so a sliced trace can carry its
         selected bits through the cell.
         """
-        key = scope.module or scope.name
+        key = scope.module_key or scope.module or scope.name
         index = self._cell_pins_by_module.get(key)
         if index is not None:
             return index
@@ -3247,7 +3257,7 @@ class TrenApp(App[None]):
         }
         hits: dict[tuple[str, str], dict[str, list[tuple[int, int]]]] = {}
         for conn in self.design.connectivity:
-            if conn.scope != scope.module:
+            if not self._conn_matches(conn, scope):
                 continue
             for bit in conn.bits:
                 for endpoint in (*bit.drivers, *bit.loads, *bit.unknown):
@@ -3488,7 +3498,7 @@ class TrenApp(App[None]):
                 if parent is None:
                     continue
                 for conn in self.design.connectivity:
-                    if conn.scope != parent.module:
+                    if not self._conn_matches(conn, parent):
                         continue
                     touched = [
                         bit.position

@@ -1098,20 +1098,105 @@ def _params_for(
     return tuple(params)
 
 
-def _build_connectivity(
-    netlist: dict, base_to_key: dict[str, str]
-) -> tuple[NetConnectivity, ...]:
-    """Connectivity for every module base, from one netlist key per base.
+def _scope_keys(
+    netlist: dict,
+    module_of: dict[str, str],
+    base_to_key: dict[str, str],
+) -> dict[str, str]:
+    """Map each module scope path to the netlist key it elaborates.
 
-    ``NetConnectivity.scope`` is the source module name, the key the TUI uses
-    to look connectivity up for any instance of that module. A ``read_slang``
-    netlist clones a module per instance, so one key per base is enough while
-    every instance elaborates the same netlist. Two instances that override
-    different parameters share the first key's connectivity; ``read_verilog``
-    already had that limit with its ``$paramod`` keys.
+    A parent module cell names its child's netlist key in ``type``, so walking
+    the cells top-down pairs every instance with its own ``$paramod`` or
+    ``read_slang`` clone. Matching by base name alone gives two instances with
+    different parameter values the first key's netlist.
     """
+    modules = netlist["modules"]
+    keys: dict[str, str] = {}
+    roots: list[str] = []
+    for path in module_of:
+        parent = _parent(path)
+        while parent is not None and parent not in module_of:
+            parent = _parent(parent)
+        if parent is None:
+            roots.append(path)
+    for path in sorted(roots):
+        key = module_key(modules, module_of[path], path, base_to_key)
+        if key:
+            keys[path] = key
+    changed = True
+    while changed:
+        changed = False
+        for path, key in list(keys.items()):
+            mod = modules.get(key) or {}
+            for name, cell in (mod.get("cells") or {}).items():
+                child = f"{path}.{name}"
+                cell_type = cell.get("type", "")
+                if (
+                    child in module_of
+                    and child not in keys
+                    and cell_type in modules
+                ):
+                    keys[child] = cell_type
+                    changed = True
+    for path, base in module_of.items():
+        if path not in keys:
+            key = module_key(modules, base, path, base_to_key)
+            if key:
+                keys[path] = key
+    return keys
+
+
+def _canonical_scope_keys(
+    module_of: dict[str, str],
+    scope_keys: dict[str, str],
+    scopes: dict[str, Scope],
+) -> dict[str, str]:
+    """Map identical module variants to one shared connectivity key.
+
+    ``read_slang`` clones every instance, even when two instances resolve the
+    same parameters. Their netlists carry the same cell and net names, so one
+    representative key is enough for connectivity and the TUI caches.
+    """
+    signature_of: dict[str, tuple] = {}
+    groups: dict[tuple, list[str]] = {}
+    for path, key in scope_keys.items():
+        scope = scopes.get(path)
+        params = (
+            tuple(sorted((param.name, param.value) for param in scope.params))
+            if scope is not None
+            else ()
+        )
+        signature = (module_of.get(path, _module_base(key)), params)
+        signature_of[path] = signature
+        groups.setdefault(signature, []).append(key)
+    representatives = {
+        signature: min(keys) for signature, keys in groups.items()
+    }
+    return {
+        path: representatives[signature_of[path]] for path in scope_keys
+    }
+
+
+def _build_connectivity(
+    netlist: dict,
+    base_to_key: dict[str, str],
+    module_keys: dict[str, str] | None = None,
+) -> tuple[NetConnectivity, ...]:
+    """Connectivity for every elaborated module variant.
+
+    ``NetConnectivity.scope`` is the source module name; ``module_key`` is the
+    netlist key of that variant. Two instances of one module with different
+    parameters have separate keys, so each gets its own bit-level graph. A
+    caller without a path-to-key map still gets one variant per module base.
+    """
+    if module_keys is None:
+        module_keys = {
+            key: _module_base(key) for key in base_to_key.values()
+        }
     out: list[NetConnectivity] = []
-    for base, key in sorted(base_to_key.items()):
+    for key, base in sorted(
+        module_keys.items(), key=lambda item: (item[1], item[0])
+    ):
         mod = netlist["modules"].get(key) or {}
         if not mod.get("cells"):
             continue
@@ -1153,18 +1238,28 @@ def _build_connectivity(
                         unknown=unknown,
                     )
                 )
-            out.append(NetConnectivity(scope=base, net=nname, bits=tuple(links)))
-    return tuple(sorted(out, key=lambda c: (c.scope, c.net)))
+            out.append(
+                NetConnectivity(
+                    scope=base,
+                    module_key=key,
+                    net=nname,
+                    bits=tuple(links),
+                )
+            )
+    return tuple(sorted(out, key=lambda c: (c.scope, c.module_key, c.net)))
 
 
 def _build_boundaries(
     netlist: dict,
     module_of: dict[str, str],
     base_to_key: dict[str, str],
+    scope_keys: dict[str, str] | None = None,
 ) -> tuple[BoundaryLink, ...]:
     out: list[BoundaryLink] = []
     for path, base in sorted(module_of.items()):
-        key = module_key(netlist["modules"], base, path, base_to_key)
+        key = (scope_keys or {}).get(path) or module_key(
+            netlist["modules"], base, path, base_to_key
+        )
         if not key:
             continue
         mod = netlist["modules"].get(key) or {}
@@ -1262,15 +1357,20 @@ def build_design(
     scopes: dict[str, Scope] = {}
     module_of: dict[str, str] = {}
     for node in hier_nodes:
+        module_of[node["inst"]] = node["module"]
+    scope_keys = _scope_keys(netlist, module_of, base_to_key)
+    for node in hier_nodes:
         path = node["inst"]
         base = node["module"]
-        module_of[path] = base
-        key = module_key(netlist["modules"], base, path, base_to_key)
+        key = scope_keys.get(path) or module_key(
+            netlist["modules"], base, path, base_to_key
+        )
         mod = netlist["modules"].get(key) or {}
         decl = decls.get(base) or {}
         scopes[path] = Scope(
             name=path,
             module=base,
+            module_key=key,
             blackbox=_is_blackbox(mod),
             params=_params_for(node, decl),
             ports=_ports_for(mod, decl),
@@ -1306,7 +1406,9 @@ def build_design(
     # slang-hier omits an instance when its module declaration is absent.
     # Yosys still keeps the cell and its connected port names in the netlist.
     for path, base in tuple(module_of.items()):
-        key = module_key(netlist["modules"], base, path, base_to_key)
+        key = scope_keys.get(path) or module_key(
+            netlist["modules"], base, path, base_to_key
+        )
         mod = netlist["modules"].get(key) or {} if key else {}
         for name, cell in sorted((mod.get("cells") or {}).items()):
             cell_type = cell.get("type", "")
@@ -1341,6 +1443,35 @@ def build_design(
     # A non-root top is listed at its instance path by slang-hier. Rename
     # that subtree to the module name before the instances are rebuilt.
     scopes, module_of = _reroot_at_top(scopes, module_of, manifest.top, manifest)
+    scope_keys = _scope_keys(netlist, module_of, base_to_key)
+    for path, key in scope_keys.items():
+        scope = scopes.get(path)
+        if scope is None or scope.module is None or scope.module_key == key:
+            continue
+        mod = netlist["modules"].get(key) or {}
+        decl = decls.get(scope.module) or {}
+        scopes[path] = replace(
+            scope,
+            module_key=key,
+            blackbox=_is_blackbox(mod),
+            ports=_ports_for(mod, decl),
+            nets=_nets_for(mod, decl),
+            cells=_cells_for(mod, netlist["modules"]),
+            src=(
+                (mod.get("attributes") or {}).get("src")
+                or (decl or {}).get("src")
+                or scope.src
+            ),
+        )
+    canonical_keys = _canonical_scope_keys(module_of, scope_keys, scopes)
+    for path, key in canonical_keys.items():
+        scope = scopes.get(path)
+        if (
+            scope is not None
+            and scope.module is not None
+            and scope.module_key != key
+        ):
+            scopes[path] = replace(scope, module_key=key)
 
     # --- instances: direct child scopes; src = instantiation site ----------
     # The instance's src is the *instantiation in the parent* (the yosys cell
@@ -1361,7 +1492,8 @@ def build_design(
                 break
             container = parent
         key = (
-            module_key(
+            scope_keys.get(container)
+            or module_key(
                 netlist["modules"],
                 module_of.get(container, ""),
                 container,
@@ -1393,11 +1525,18 @@ def build_design(
         insts.sort(key=lambda i: (_src_line(i.src) or 10**9, i.name))
         scopes[path] = replace(scope, instances=tuple(insts))
 
+    module_keys = {
+        key: _module_base(key)
+        for key in canonical_keys.values()
+        if key in netlist["modules"]
+    }
     return Design(
         top=manifest.top,
         scopes=tuple(sorted(scopes.values(), key=lambda s: s.name)),
-        connectivity=_build_connectivity(netlist, base_to_key),
-        boundaries=_build_boundaries(netlist, module_of, base_to_key),
+        connectivity=_build_connectivity(netlist, base_to_key, module_keys),
+        boundaries=_build_boundaries(
+            netlist, module_of, base_to_key, scope_keys
+        ),
         created_by=(
             f"tren.elaborate ({frontend} + slang-hier + slang --ast-json)"
         ),

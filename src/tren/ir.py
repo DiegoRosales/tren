@@ -188,6 +188,10 @@ class Scope:
     name: str  # hierarchical scope path (e.g. top.u_core.g[0].u_alu_g); the
     #            hand-written fixture is module-keyed instead (name == module)
     module: str | None = None  # base module name; None => generate block scope
+    # Netlist module key identifying this scope's elaborated variant. Two
+    # instances with different parameters have different keys; identical
+    # variants may share one canonical key.
+    module_key: str | None = None
     blackbox: bool = False
     # No module declaration exists, so the UI marks this scope in red.
     unresolved: bool = False
@@ -232,7 +236,10 @@ class BitLink:
 @dataclass(frozen=True)
 class NetConnectivity:
     net: str
-    scope: str = ""  # the scope (module name) this connectivity describes
+    scope: str = ""  # the source module name this connectivity belongs to
+    # Canonical netlist module key for one elaborated variant of that module.
+    # Empty in hand-made IR.
+    module_key: str = ""
     bits: tuple[BitLink, ...] = ()
 
 

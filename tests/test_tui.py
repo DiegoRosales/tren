@@ -562,6 +562,62 @@ class CellPinSliceTests(unittest.TestCase):
         )
 
 
+class ModuleVariantTraceTests(unittest.TestCase):
+    """Each module variant keeps its own connectivity entry."""
+
+    def test_trace_reads_the_scope_variant_not_the_first_key(self) -> None:
+        small = Scope(
+            name="top.u_small",
+            module="pipe",
+            module_key="pipe#small",
+            nets=(Net(name="stage", width=1, bits=(1,)),),
+            cells=(Cell(name="$dff_small"),),
+        )
+        large = Scope(
+            name="top.u_large",
+            module="pipe",
+            module_key="pipe#large",
+            nets=(Net(name="stage", width=1, bits=(1,)),),
+            cells=(Cell(name="$dff_large"),),
+        )
+        design = Design(
+            top="top",
+            scopes=(small, large),
+            connectivity=(
+                NetConnectivity(
+                    net="stage",
+                    scope="pipe",
+                    module_key="pipe#small",
+                    bits=(
+                        BitLink(
+                            position=0,
+                            drivers=(Endpoint("$dff_small", "Q", 0),),
+                        ),
+                    ),
+                ),
+                NetConnectivity(
+                    net="stage",
+                    scope="pipe",
+                    module_key="pipe#large",
+                    bits=(
+                        BitLink(
+                            position=0,
+                            drivers=(Endpoint("$dff_large", "Q", 0),),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        app = TrenApp(design)
+        app._trace_dir = "drivers"
+        for scope_path, cell in (
+            ("top.u_small", "$dff_small"),
+            ("top.u_large", "$dff_large"),
+        ):
+            rows = app._trace_rows_of(TraceNode(scope_path, "stage", None))
+            self.assertEqual([row["cell"] for row in rows], [cell])
+
+
 class GutterWidthTests(unittest.TestCase):
     """The line-number column is sized for the whole file.
 
